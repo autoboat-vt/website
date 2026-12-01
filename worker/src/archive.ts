@@ -52,6 +52,22 @@ export interface EventsCacheEntry {
     /** Epoch milliseconds of the Discord fetch that produced `events`. */
     fetchedAt: number;
     events: CalendarEvent[];
+    /**
+     * Discord message id per event id, for the archive channel.
+     *
+     * WHY THIS EXISTS. Idempotency used to depend entirely on reading the channel
+     * back. If that read returned nothing -- a missing READ_MESSAGE_HISTORY, a
+     * permissions quirk, a Discord hiccup -- every reconcile saw an empty channel
+     * and re-posted the whole archive, which is exactly the churn that filled the
+     * channel with duplicates. Recording the ids Discord returns on create makes
+     * the diff correct even when the read is not: a known message id means the
+     * event is already archived.
+     *
+     * The read is still authoritative when it works (it can see messages this
+     * Worker did not post, and it is how deletions are noticed), so this is a
+     * floor, never an override.
+     */
+    messageIds?: Record<string, string>;
 }
 
 /**
@@ -230,7 +246,11 @@ export function parseCacheEntry(value: unknown): EventsCacheEntry | null {
     const entry = value as Record<string, unknown>;
     if (!Array.isArray(entry.events)) return null;
     const fetchedAt = typeof entry.fetchedAt === "number" && Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : 0;
-    return { fetchedAt, events: entry.events as CalendarEvent[] };
+    const messageIds =
+        typeof entry.messageIds === "object" && entry.messageIds !== null
+            ? (entry.messageIds as Record<string, string>)
+            : undefined;
+    return { fetchedAt, events: entry.events as CalendarEvent[], messageIds };
 }
 
 /**

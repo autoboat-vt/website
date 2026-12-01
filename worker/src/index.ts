@@ -697,16 +697,29 @@ async function loadEvents(
                 now,
                 retentionMs: parseRetentionMs(env),
                 deletedIds,
+                knownMessageIds: entry?.messageIds ?? null,
             });
             if (reconciled.ok) {
-                if (configured) writeEventsCache(env, ctx, now, reconciled.events, retentionMs, ttlSeconds);
+                if (configured) {
+                    writeEventsCache(
+                        env,
+                        ctx,
+                        now,
+                        reconciled.events,
+                        retentionMs,
+                        ttlSeconds,
+                        reconciled.result.messageIds,
+                    );
+                }
                 return { events: reconciled.events, cache: "MISS" };
             }
             // A failed channel read is NOT an empty archive. Fall through to the
             // cache-only merge below and leave the channel untouched -- the
             // existing behavior is the correct degraded mode.
             console.warn(`archive channel unreadable, serving cache: ${reconciled.detail}`);
-            if (configured) writeEventsCache(env, ctx, now, reconciled.events, retentionMs, ttlSeconds);
+            if (configured) {
+                writeEventsCache(env, ctx, now, reconciled.events, retentionMs, ttlSeconds, entry?.messageIds);
+            }
             return { events: reconciled.events, cache: "MISS" };
         } catch (err) {
             // Same reasoning: never let an archive problem blank the calendar.
@@ -736,8 +749,13 @@ function writeEventsCache(
     events: CalendarEvent[],
     retentionMs: number,
     ttlSeconds: number,
+    /**
+     * Event id -> message id, so idempotency survives a channel read that
+     * returns nothing. See `EventsCacheEntry.messageIds`.
+     */
+    messageIds?: Record<string, string>,
 ): void {
-    const next: EventsCacheEntry = { fetchedAt: now.getTime(), events };
+    const next: EventsCacheEntry = { fetchedAt: now.getTime(), events, messageIds };
     // WARNING: The key must NOT expire while the archive is unbounded, or the
     // whole history (and the point of retention) disappears silently when
     // the TTL lapses -- the next request would see no stored events and
@@ -851,17 +869,36 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
         // The non-expiring deletion signal. Applied inside the reconcile, over the
         // CHANNEL's events -- the cache may be cold and would track nothing.
         missingSince: status.missingSince,
+        // Proves an event is archived even when the channel read cannot see it,
+        // which is what stops a reconcile re-posting the whole archive.
+        knownMessageIds: cached?.messageIds ?? null,
     });
 
     if (!reconciled.ok) {
         await saveArchiveStatus(env, { ...status, lastError: reconciled.detail });
         // Still refresh the cache from the degraded merge so the calendar keeps
         // moving while the channel is unreachable.
-        await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events: reconciled.events }));
+        await env.EVENTS_KV.put(
+            EVENTS_KV_KEY,
+            JSON.stringify({ fetchedAt: now.getTime(), events: reconciled.events, messageIds: cached?.messageIds }),
+        );
         return { skipped: reconciled.detail, result: null };
     }
 
-    await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events: reconciled.events }));
+    await env.EVENTS_KV.put(
+        EVENTS_KV_KEY,
+        JSON.stringify({
+            fetchedAt: now.getTime(),
+            events: reconciled.events,
+            messageIds: reconciled.result.messageIds,
+        }),
+    );
+    if (reconciled.usedKnownIds) {
+        // The read could not see the messages, so it was seeded from recorded
+        // ids. Worth a warning: it almost always means the bot lacks
+        // READ_MESSAGE_HISTORY on the channel.
+        console.warn("event archive: channel read returned no usable messages; diff seeded from recorded ids");
+    }
     await saveArchiveStatus(env, {
         lastReconcile: now.getTime(),
         lastError: reconciled.result.warnings.length > 0 ? (reconciled.result.warnings[0] ?? null) : null,
@@ -1177,7 +1214,11 @@ async function handleArchiveHealth(env: Env): Promise<Response> {
         );
     }
 
-    return jsonResponse({ ...health, readProbe, warnings }, { status: 200, headers: { "Cache-Control": "no-store" } }, env);
+    return jsonResponse(
+        { ...health, readProbe, warnings },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
+        env,
+    );
 }
 
 /**
@@ -1251,7 +1292,20 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
     // stale cache being reconstructed), and deleting it would destroy history on
     // the one operation meant to preserve it. Deletion is the steady-state
     // reconcile's job, where `desired` is computed from the channel itself.
-    const seeded = await applyArchiveDiff(env.DISCORD_BOT_TOKEN, channelId, desired, read.archived, {
+    //
+    // WARNING: Recorded message ids prove an event is already archived, so the seed
+    // must honour them for the same reason the reconcile does: a read that
+    // returns nothing (no READ_MESSAGE_HISTORY, a Discord hiccup) would otherwise
+    // make the seed re-post the entire history on every run, which is exactly how
+    // the channel filled with duplicates.
+    const knownIds = cached?.messageIds ?? {};
+    const seedExisting = new Map(read.archived.map((entry) => [entry.event.id, entry]));
+    for (const event of desired) {
+        if (seedExisting.has(event.id)) continue;
+        const messageId = knownIds[event.id];
+        if (messageId) seedExisting.set(event.id, { messageId, event });
+    }
+    const seeded = await applyArchiveDiff(env.DISCORD_BOT_TOKEN, channelId, desired, [...seedExisting.values()], {
         allowDeletes: false,
     });
 
@@ -1303,8 +1357,13 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
         // two-read confirmation after this point.
         missingSince: {},
     });
-    // The cache is now derived from the same set the channel holds.
-    await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events: desired }));
+    // The cache is now derived from the same set the channel holds, and carries
+    // the message ids the seed just learned -- that is what makes the NEXT
+    // reconcile idempotent instead of re-posting everything.
+    await env.EVENTS_KV.put(
+        EVENTS_KV_KEY,
+        JSON.stringify({ fetchedAt: now.getTime(), events: desired, messageIds: seeded.messageIds }),
+    );
 
     return managementJson(
         {

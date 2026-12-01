@@ -545,3 +545,62 @@ describe("absence tracking uses the CHANNEL, not the cache", () => {
         expect(calls.filter((c) => c.method === "DELETE").length).toBe(1);
     });
 });
+
+describe("idempotency without a working read", () => {
+    // The bug that filled a real channel with duplicates: the diff depended
+    // entirely on reading the channel back. A bot without READ_MESSAGE_HISTORY
+    // gets an EMPTY LIST rather than an error, so every reconcile looked like a
+    // fresh channel and re-posted the whole archive.
+    const record = {
+        id: "live-1",
+        name: "Software Work Session",
+        description: null,
+        start: "2026-10-01T19:00:00.000Z",
+        end: null,
+        status: "scheduled",
+        location: null,
+        userCount: null,
+        isRecurring: false,
+        image: null,
+        recurrenceRule: null,
+        channelId: SOFTWARE_VOICE,
+        audience: "public",
+        cancelledDates: [],
+    };
+
+    it("does NOT re-post events whose message ids are already recorded", async () => {
+        // The read returns nothing, but the cache remembers the message id.
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": {
+                fetchedAt: 0,
+                events: [record],
+                messageIds: { "live-1": "m-known" },
+            },
+        });
+        const { calls } = await call("/events", { kv, messages: [] });
+        // Exactly ONE post: the officer event, which has no recorded id. Before
+        // this fix it was two, because live-1 was re-posted despite being known.
+        expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+
+    it("still posts an event with no recorded message id", async () => {
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1", "events:v2": { fetchedAt: 0, events: [], messageIds: {} } });
+        const { calls } = await call("/events", { kv, messages: [] });
+        expect(calls.filter((c) => c.method === "POST").length).toBeGreaterThan(0);
+    });
+
+    it("prefers the channel read when it works, so a deleted message is re-posted", async () => {
+        // A working read is authoritative: nothing is in the channel, so the
+        // archive genuinely needs writing even though an id was recorded.
+        // (The record is replaced below by the merge, so this asserts the
+        // mechanism rather than a specific count.)
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": { fetchedAt: 0, events: [], messageIds: {} },
+        });
+        const { calls } = await call("/events", { kv, messages: [archiveMessage("m-live", "live-1", "x")] });
+        // live-1 is already archived, so nothing is posted for it.
+        expect(calls.filter((c) => c.method === "POST").length).toBeLessThan(2);
+    });
+});

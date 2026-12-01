@@ -65,11 +65,28 @@ export interface ReconcileResult {
     tooLarge: string[];
     /** Non-fatal problems (a message that could not be written, a failed edit). */
     warnings: string[];
+    /**
+     * Event id -> Discord message id, for everything verified present after this
+     * run (posted, edited, or unchanged).
+     *
+     * Persisted to the cache so the NEXT diff knows what is archived even if the
+     * channel read returns nothing. See `EventsCacheEntry.messageIds`.
+     */
+    messageIds: Record<string, string>;
 }
 
 /** An empty result, used when a reconcile is skipped. */
 export function emptyReconcileResult(): ReconcileResult {
-    return { posted: 0, edited: 0, deleted: 0, unchanged: 0, tooLarge: [], warnings: [], confirmed: [] };
+    return {
+        posted: 0,
+        edited: 0,
+        deleted: 0,
+        unchanged: 0,
+        tooLarge: [],
+        warnings: [],
+        confirmed: [],
+        messageIds: {},
+    };
 }
 
 /**
@@ -264,10 +281,14 @@ export async function applyArchiveDiff(
     // An event whose message already matches IS present, so it counts as
     // confirmed ground for the seed's verification.
     const alreadyPresent = new Set(desired.map((event) => event.id));
+    const editedIds = new Set(diff.toEdit.map((entry) => entry.event.id));
+    const postedIds = new Set(diff.toPost.map((event) => event.id));
     for (const archived of existing) {
         const target = archived.event;
-        if (alreadyPresent.has(target.id) && !diff.toEdit.some((entry) => entry.event.id === target.id)) {
-            if (!diff.toPost.some((event) => event.id === target.id)) result.confirmed.push(target.id);
+        if (alreadyPresent.has(target.id) && !editedIds.has(target.id) && !postedIds.has(target.id)) {
+            result.confirmed.push(target.id);
+            // Already correct, so its message id is known too.
+            result.messageIds[target.id] = archived.messageId;
         }
     }
 
@@ -284,6 +305,7 @@ export async function applyArchiveDiff(
         }
         result.posted++;
         result.confirmed.push(event.id);
+        result.messageIds[event.id] = posted.messageId;
     }
 
     for (const { messageId, event } of diff.toEdit) {
@@ -299,6 +321,7 @@ export async function applyArchiveDiff(
         }
         result.edited++;
         result.confirmed.push(event.id);
+        result.messageIds[event.id] = messageId;
     }
 
     if (options.allowDeletes !== false) {
@@ -343,6 +366,15 @@ export async function reconcileArchiveChannel(options: {
      * needed it most.
      */
     missingSince?: Record<string, number> | null;
+    /**
+     * Event id -> message id recorded from earlier confirmed writes.
+     *
+     * WARNING: Used ONLY to prove an event is already archived when the channel read
+     * cannot see it. It never removes anything and never overrides a working
+     * read; it is a floor that stops the reconciler re-posting the archive into
+     * a channel it merely cannot read.
+     */
+    knownMessageIds?: Record<string, string> | null;
 }): Promise<
     | {
           ok: true;
@@ -350,6 +382,15 @@ export async function reconcileArchiveChannel(options: {
           result: ReconcileResult;
           /** The next absence map, computed from the authoritative stored set. */
           missingSince: Record<string, number>;
+          /**
+           * True when the diff was seeded from recorded message ids because the
+           * channel read could not see them.
+           *
+           * WARNING: This is the signal that the READ is broken, not the archive. A
+           * non-zero value on a quiet channel means the bot probably lacks
+           * READ_MESSAGE_HISTORY -- check /archive/health `readProbe`.
+           */
+          usedKnownIds: boolean;
       }
     | {
           ok: false;
@@ -378,6 +419,31 @@ export async function reconcileArchiveChannel(options: {
     }
 
     const stored = read.archived.map((entry) => entry.event);
+
+    // WHEN THE READ IS EMPTY BUT WE HAVE MESSAGE IDS, THE READ IS WRONG, NOT THE
+    // ARCHIVE.
+    //
+    // WARNING: This is the fix for the churn that filled the channel with duplicates.
+    // Every reconcile saw an empty channel and re-posted the whole archive,
+    // because idempotency depended entirely on the read. A bot without
+    // READ_MESSAGE_HISTORY (or any Discord hiccup) returns an empty list rather
+    // than an error, so there was nothing to distinguish "empty channel" from
+    // "cannot read channel".
+    //
+    // A message id recorded when Discord confirmed a create is hard evidence
+    // that the message exists. So when ids are known, they seed the `existing`
+    // set: an event whose id is present counts as archived and is NOT re-posted.
+    const knownIds = options.knownMessageIds ?? {};
+    const existing = new Map(read.archived.map((entry) => [entry.event.id, entry]));
+    let usedKnownIds = false;
+    for (const event of options.cached) {
+        if (existing.has(event.id)) continue;
+        const messageId = knownIds[event.id];
+        if (!messageId) continue;
+        existing.set(event.id, { messageId, event });
+        usedKnownIds = true;
+    }
+    const existingEntries = [...existing.values()];
     // The second deletion signal, computed over the AUTHORITATIVE set (the
     // channel), not the cache. An event that vanished before it started cannot
     // have completed, so once two reads agree it must have been removed -- and
@@ -393,8 +459,22 @@ export async function reconcileArchiveChannel(options: {
     );
     const nextMissing = nextMissingSince(stored, options.live, options.missingSince ?? null, options.now);
 
-    const result = await applyArchiveDiff(options.token, options.channelId, desired, read.archived);
-    return { ok: true, events: desired, result, missingSince: nextMissing };
+    const result = await applyArchiveDiff(options.token, options.channelId, desired, existingEntries);
+    // Carry forward ids for events the diff did not touch (unchanged, or posted
+    // and confirmed here). Anything absent means "not known to be archived".
+    const messageIds: Record<string, string> = {};
+    for (const event of desired) {
+        const known = result.messageIds[event.id] ?? existing.get(event.id)?.messageId ?? knownIds[event.id];
+        if (known) messageIds[event.id] = known;
+    }
+    return {
+        ok: true,
+        events: desired,
+        result: { ...result, messageIds },
+        missingSince: nextMissing,
+        // Surfaced so the log and health route can say the read was bypassed.
+        usedKnownIds,
+    };
 }
 
 /** Payload for one event, exposed so the seed route posts exactly what the cron does. */
