@@ -790,46 +790,6 @@
        the flow (not absolutely positioned like the filter/subscribe panels) so
        its inline status message can wrap under the button rather than
        overlapping the month grid. */
-    .calendar-archive-refresh {
-        display: inline-flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 0.15rem;
-    }
-
-    .calendar-archive-refresh__status {
-        /* Empty until a run finishes, so collapse rather than reserving space. */
-        margin: 0;
-        /* Smaller than the 0.75rem it started at: this is a confirmation line
-           under a small button, and at 12px it dominated the header controls. */
-        font-size: 0.6875rem;
-        line-height: 1.25;
-        max-width: 18rem;
-        /* Secondary information, not a label -- keeps it quiet next to the
-           button without dropping below the contrast needed to read it. */
-        opacity: 0.85;
-    }
-
-    .calendar-archive-refresh__status:empty {
-        display: none;
-    }
-
-    .calendar-archive-refresh__spin {
-        animation: calendar-archive-spin 1s linear infinite;
-    }
-
-    @keyframes calendar-archive-spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .calendar-archive-refresh__spin {
-            animation: none;
-        }
-    }
-
     .calendar-nav-btn {
         display: inline-flex;
         align-items: center;
@@ -2661,6 +2621,46 @@
         font-size: 8px;
         fill: var(--color-fontcolor);
         opacity: 0.4;
+    }
+
+    .calendar-archive-refresh {
+        display: inline-flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.15rem;
+    }
+
+    .calendar-archive-refresh__status {
+        /* Empty until a run finishes, so collapse rather than reserving space. */
+        margin: 0;
+        /* Smaller than the 0.75rem it started at: this is a confirmation line
+           under a small button, and at 12px it dominated the header controls. */
+        font-size: 0.6875rem;
+        line-height: 1.25;
+        max-width: 18rem;
+        /* Secondary information, not a label -- keeps it quiet next to the
+           button without dropping below the contrast needed to read it. */
+        opacity: 0.85;
+    }
+
+    .calendar-archive-refresh__status:empty {
+        display: none;
+    }
+
+    .calendar-archive-refresh__spin {
+        animation: calendar-archive-spin 1s linear infinite;
+    }
+
+    @keyframes calendar-archive-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .calendar-archive-refresh__spin {
+            animation: none;
+        }
     }
 
     /* --- Shared Button components --- */
