@@ -800,9 +800,14 @@
     .calendar-archive-refresh__status {
         /* Empty until a run finishes, so collapse rather than reserving space. */
         margin: 0;
-        font-size: 0.75rem;
-        line-height: 1.2;
+        /* Smaller than the 0.75rem it started at: this is a confirmation line
+           under a small button, and at 12px it dominated the header controls. */
+        font-size: 0.6875rem;
+        line-height: 1.25;
         max-width: 18rem;
+        /* Secondary information, not a label -- keeps it quiet next to the
+           button without dropping below the contrast needed to read it. */
+        opacity: 0.85;
     }
 
     .calendar-archive-refresh__status:empty {
