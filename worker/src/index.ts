@@ -1140,6 +1140,18 @@ async function handleArchiveHealth(env: Env): Promise<Response> {
     const status = await loadArchiveStatus(env);
     const audienceConfigured = audienceIsConfigured(audienceConfigFromEnv(env));
 
+    // LIVE diagnostic: what does a channel read actually return? Without this,
+    // "the reconciler re-posts everything every run" is indistinguishable from
+    // "the channel is empty" -- and the seed's confirmed-id verification masks
+    // the difference because Discord confirms writes even when the read is broken.
+    let readProbe: { ok: boolean; messages?: number; parsed?: number; detail?: string } = { ok: false };
+    if (channelId) {
+        const read = await readArchiveChannel(env.DISCORD_BOT_TOKEN, channelId);
+        readProbe = read.ok
+            ? { ok: true, messages: read.messages.length, parsed: read.archived.length }
+            : { ok: false, detail: read.detail };
+    }
+
     const health = archiveHealth({
         channelId: env.ARCHIVE_CHANNEL_ID,
         seeded,
@@ -1165,7 +1177,7 @@ async function handleArchiveHealth(env: Env): Promise<Response> {
         );
     }
 
-    return jsonResponse({ ...health, warnings }, { status: 200, headers: { "Cache-Control": "no-store" } }, env);
+    return jsonResponse({ ...health, readProbe, warnings }, { status: 200, headers: { "Cache-Control": "no-store" } }, env);
 }
 
 /**
