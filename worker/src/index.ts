@@ -1227,11 +1227,33 @@ async function handleArchiveHealth(env: Env): Promise<Response> {
     // "the reconciler re-posts everything every run" is indistinguishable from
     // "the channel is empty" -- and the seed's confirmed-id verification masks
     // the difference because Discord confirms writes even when the read is broken.
-    let readProbe: { ok: boolean; messages?: number; parsed?: number; detail?: string } = { ok: false };
+    let readProbe: {
+        ok: boolean;
+        messages?: number;
+        parsed?: number;
+        detail?: string;
+        sample?: { hasMarker: boolean; contentLen: number; contentHead: string; embedCount: number } | null;
+    } = { ok: false };
     if (channelId) {
         const read = await readArchiveChannel(env.DISCORD_BOT_TOKEN, channelId);
+        // Report what the FIRST message actually looks like, because a count
+        // alone cannot distinguish "Discord returned nothing" from "Discord
+        // returned messages this Worker cannot parse".
+        const first = read.ok ? read.messages[0] : undefined;
         readProbe = read.ok
-            ? { ok: true, messages: read.messages.length, parsed: read.archived.length }
+            ? {
+                  ok: true,
+                  messages: read.messages.length,
+                  parsed: read.archived.length,
+                  sample: first
+                      ? {
+                            hasMarker: first.content.includes("autoboat-archive"),
+                            contentLen: first.content.length,
+                            contentHead: first.content.slice(0, 60),
+                            embedCount: first.embeds?.length ?? 0,
+                        }
+                      : null,
+              }
             : { ok: false, detail: read.detail };
     }
 

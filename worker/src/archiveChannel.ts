@@ -168,15 +168,41 @@ export function renderArchiveMessage(event: CalendarEvent): ArchiveMessagePayloa
         "```",
     ].join("\n");
 
+    // WARNING: The record goes in the MESSAGE CONTENT as well as the embed, and this
+    // is not redundancy. Discord SILENTLY STRIPS embeds when the bot lacks
+    // EMBED_LINKS: the message is accepted, the text arrives, and the embed is
+    // quietly dropped. A reader that only looked at embeds then saw "no
+    // messages parsed" while the channel plainly held them -- nine messages,
+    // zero parsed. Content always survives, so it is the primary copy and the
+    // embed is the pretty one.
+    const record = escapeFenceBreakers(canonicalRecord(event));
     return {
-        content: `${ARCHIVE_MARKER}\n**${event.name}** | starts ${event.start}`,
+        content: [
+            `${ARCHIVE_MARKER}\n**${event.name}** | starts ${event.start}`,
+            "```yaml",
+            renderYaml(event),
+            "```",
+            "```json",
+            record,
+            "```",
+        ].join("\n"),
         embeds: [{ description }],
         allowed_mentions: { parse: [] },
     };
 }
 
-/** Whether a rendered message fits Discord's embed limit. */
+/** Discord's maximum message content length. */
+export const MAX_CONTENT_LENGTH = 2000;
+
+/**
+ * Whether a rendered message fits what Discord will actually accept.
+ *
+ * WARNING: Content is the binding constraint now that it carries the record, and it
+ * is far tighter than the embed (2000 vs 4096). An oversized message is
+ * REJECTED by Discord, so it is checked before sending rather than truncated.
+ */
 export function payloadFits(payload: ArchiveMessagePayload): boolean {
+    if (payload.content.length > MAX_CONTENT_LENGTH) return false;
     return payload.embeds.every((embed) => embed.description.length <= MAX_EMBED_DESCRIPTION);
 }
 
@@ -218,9 +244,16 @@ function isCalendarEventLike(value: unknown): value is CalendarEvent {
  */
 export function parseArchiveMessage(message: ArchiveDiscordMessage): ArchivedEvent | null {
     if (!message.content.includes(ARCHIVE_MARKER)) return null;
+    // Content FIRST: it survives a stripped embed. The embed is a fallback for
+    // messages posted before the content copy existed.
+    const sources = [message.content];
     const description = message.embeds?.[0]?.description;
-    if (typeof description !== "string") return null;
-    const record = extractFencedBlock(description, "json");
+    if (typeof description === "string") sources.push(description);
+    let record: string | null = null;
+    for (const source of sources) {
+        record = extractFencedBlock(source, "json");
+        if (record !== null) break;
+    }
     if (record === null) return null;
     try {
         const parsed = JSON.parse(record) as unknown;
