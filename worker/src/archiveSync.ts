@@ -103,6 +103,86 @@ export interface ArchiveStatus {
      * busy week of unrelated audit traffic.
      */
     auditWatermark: string | null;
+    /**
+     * Events the archive holds that Discord's list did NOT contain on the last
+     * successful fetch, as `id -> first-missing epoch ms`.
+     *
+     * WARNING: This exists so an event cannot be dropped on a single observation. A
+     * truncated Discord response, an edge-cache hiccup, or a guild blip would
+     * otherwise look exactly like "the team deleted this", and the archive would
+     * erase a real event. The absence has to hold across TWO separate reads
+     * before it counts as confirmed.
+     */
+    missingSince: Record<string, number> | null;
+}
+
+/**
+ * How long an upcoming event must stay missing before the archive drops it.
+ *
+ * Deliberately longer than one cron interval so two DIFFERENT runs must agree.
+ * The value is a floor, not a delay: the drop happens on the second reconcile
+ * that does not see the event, whenever that is.
+ */
+export const VANISH_CONFIRM_MS = 10 * 60 * 1000;
+
+/**
+ * Ids of upcoming events whose disappearance has been confirmed.
+ *
+ * An event qualifies when it is absent from `live`, present in `missingSince`
+ * from an earlier run (`now - firstSeen >= VANISH_CONFIRM_MS`), and had not
+ * started. Those three together make "the team deleted this before it happened"
+ * the only explanation left.
+ *
+ * WARNING: Purely a function of the stored state and this run's live list. It
+ * never mutates anything and never reads the clock beyond `now`, so the rule is
+ * unit-testable and cannot be affected by the audit log being unavailable.
+ */
+export function confirmedVanished(
+    stored: CalendarEvent[],
+    live: CalendarEvent[],
+    missingSince: Record<string, number> | null,
+    now: Date,
+): Set<string> {
+    const liveIds = new Set(live.map((event) => event.id));
+    const nowMs = now.getTime();
+    const confirmed = new Set<string>();
+    for (const event of stored) {
+        if (liveIds.has(event.id)) continue;
+        if (event.status === "canceled") continue;
+        const startMs = new Date(event.start).getTime();
+        // Only upcoming events: an ended one may legitimately have completed.
+        if (Number.isNaN(startMs) || startMs <= nowMs) continue;
+        const firstMissing = missingSince?.[event.id];
+        if (typeof firstMissing !== "number") continue;
+        if (nowMs - firstMissing >= VANISH_CONFIRM_MS) confirmed.add(event.id);
+    }
+    return confirmed;
+}
+
+/**
+ * The next `missingSince` map: this run's absences, keeping original timestamps.
+ *
+ * Events that reappear are removed, so a transient blip does not accumulate
+ * toward a drop later. Events that are dropped stop being tracked naturally,
+ * because they are no longer in `stored`.
+ */
+export function nextMissingSince(
+    stored: CalendarEvent[],
+    live: CalendarEvent[],
+    missingSince: Record<string, number> | null,
+    now: Date,
+): Record<string, number> {
+    const liveIds = new Set(live.map((event) => event.id));
+    const next: Record<string, number> = {};
+    for (const event of stored) {
+        if (liveIds.has(event.id)) continue;
+        if (event.status === "canceled") continue;
+        const startMs = new Date(event.start).getTime();
+        if (Number.isNaN(startMs) || startMs <= now.getTime()) continue;
+        // Keep the FIRST observation, which is what makes the window meaningful.
+        next[event.id] = missingSince?.[event.id] ?? now.getTime();
+    }
+    return next;
 }
 
 /** Build the health report from the values the Worker already holds. */
@@ -121,6 +201,15 @@ export function archiveHealth(options: {
     cachedFetchedAt: number | null;
     lastReconcile: string | null;
     lastError: string | null;
+    /**
+     * Upcoming events currently missing from Discord's list, awaiting a second
+     * confirming read before they are dropped.
+     *
+     * Surfaced so the deletion window is OBSERVABLE rather than silent: if this
+     * is non-zero and not clearing, Discord is returning a partial list and the
+     * archive is (correctly) refusing to act on it.
+     */
+    pendingVanished: string[];
 } {
     const id = options.channelId?.trim() ?? "";
     return {
@@ -132,6 +221,7 @@ export function archiveHealth(options: {
         cachedFetchedAt: options.entry?.fetchedAt ?? null,
         lastReconcile: options.status?.lastReconcile ? new Date(options.status.lastReconcile).toISOString() : null,
         lastError: options.status?.lastError ?? null,
+        pendingVanished: Object.keys(options.status?.missingSince ?? {}),
     };
 }
 
@@ -244,11 +334,22 @@ export async function reconcileArchiveChannel(options: {
     retentionMs?: number;
     /** Ids the audit log says were deleted. */
     deletedIds?: ReadonlySet<string>;
+    /**
+     * The previous `missingSince` map, for the non-expiring deletion signal.
+     *
+     * WARNING: It is applied to the CHANNEL's events, not the cache's. The channel is
+     * the authority, so tracking against a cold cache would never see anything
+     * and the signal would silently do nothing on exactly the deployment that
+     * needed it most.
+     */
+    missingSince?: Record<string, number> | null;
 }): Promise<
     | {
           ok: true;
           events: CalendarEvent[];
           result: ReconcileResult;
+          /** The next absence map, computed from the authoritative stored set. */
+          missingSince: Record<string, number>;
       }
     | {
           ok: false;
@@ -276,16 +377,24 @@ export async function reconcileArchiveChannel(options: {
         };
     }
 
+    const stored = read.archived.map((entry) => entry.event);
+    // The second deletion signal, computed over the AUTHORITATIVE set (the
+    // channel), not the cache. An event that vanished before it started cannot
+    // have completed, so once two reads agree it must have been removed -- and
+    // unlike the audit log, this never expires.
+    const vanished = confirmedVanished(stored, options.live, options.missingSince ?? null, options.now);
     const desired = mergeArchive(
-        read.archived.map((entry) => entry.event),
+        stored,
         options.live,
         options.now,
         options.retentionMs ?? KEEP_FOREVER_MS,
         options.deletedIds,
+        vanished,
     );
+    const nextMissing = nextMissingSince(stored, options.live, options.missingSince ?? null, options.now);
 
     const result = await applyArchiveDiff(options.token, options.channelId, desired, read.archived);
-    return { ok: true, events: desired, result };
+    return { ok: true, events: desired, result, missingSince: nextMissing };
 }
 
 /** Payload for one event, exposed so the seed route posts exactly what the cron does. */

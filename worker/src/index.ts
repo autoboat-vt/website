@@ -764,13 +764,17 @@ function writeEventsCache(
 async function loadArchiveStatus(env: Env): Promise<ArchiveStatus> {
     const raw = await env.EVENTS_KV.get(ARCHIVE_STATUS_KV_KEY, { type: "json" });
     if (typeof raw !== "object" || raw === null) {
-        return { lastReconcile: null, lastError: null, auditWatermark: null };
+        return { lastReconcile: null, lastError: null, auditWatermark: null, missingSince: null };
     }
     const value = raw as Record<string, unknown>;
     return {
         lastReconcile: typeof value.lastReconcile === "number" ? value.lastReconcile : null,
         lastError: typeof value.lastError === "string" ? value.lastError : null,
         auditWatermark: typeof value.auditWatermark === "string" ? value.auditWatermark : null,
+        missingSince:
+            typeof value.missingSince === "object" && value.missingSince !== null
+                ? (value.missingSince as Record<string, number>)
+                : null,
     };
 }
 
@@ -834,15 +838,19 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
     const retentionMs = parseRetentionMs(env);
 
     const cached = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
+    const stored = cached?.events ?? [];
 
     const reconciled = await reconcileArchiveChannel({
         token: env.DISCORD_BOT_TOKEN,
         channelId,
-        cached: cached?.events ?? [],
+        cached: stored,
         live,
         now,
         retentionMs,
         deletedIds,
+        // The non-expiring deletion signal. Applied inside the reconcile, over the
+        // CHANNEL's events -- the cache may be cold and would track nothing.
+        missingSince: status.missingSince,
     });
 
     if (!reconciled.ok) {
@@ -860,6 +868,9 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
         // Only advance the watermark on a SUCCESSFUL audit read. Otherwise a
         // transient 403 would skip past deletions that were never observed.
         auditWatermark: deleted?.watermark ?? status.auditWatermark,
+        // Recomputed from what survived, so an event that reappeared stops
+        // counting toward a future drop.
+        missingSince: reconciled.missingSince,
     });
 
     return { skipped: null, result: reconciled.result };
@@ -1275,6 +1286,10 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
         lastReconcile: now.getTime(),
         lastError: seeded.warnings[0] ?? null,
         auditWatermark: deleted?.watermark ?? status.auditWatermark,
+        // A seed is the first observation, so no absence can be confirmed yet.
+        // Starting empty is the safe direction: every absence gets its full
+        // two-read confirmation after this point.
+        missingSince: {},
     });
     // The cache is now derived from the same set the channel holds.
     await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events: desired }));

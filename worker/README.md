@@ -1110,9 +1110,50 @@ These are enforced in `worker/src/archiveSync.ts` and asserted in
   off. This was discovered in production: the first seed reported "19 missing"
   while actually posting 7, because throttled posts were counted as failures.
 - Deleting an event deletes its archive message. There are **no tombstones** --
-  the team decided a deleted event should disappear, not linger as history. The
-  audit log is the only signal that separates "deleted" from "completed", so the
-  guarantee is "honored while the audit entry is still readable", not absolute.
+  the team decided a deleted event should disappear, not linger as history.
+
+### How deletions are detected (two independent signals)
+
+Further down, older docs will say the audit log is "the only signal" for a
+deletion. That was true and is no longer: it is now one of two.
+
+**1. The audit log (action type 102).** Exact, and it covers deletions of events
+that already happened. It is also **time-bounded**: Discord expires audit
+entries, so a deletion older than that retention leaves no trace at all. The
+reconciler pages backwards to a watermark stored in `archive:status:v1` so a
+busy week cannot push a deletion off page one, but nothing can recover an entry
+Discord has dropped.
+
+**2. An event that vanished before it started.** This signal never expires. An
+event that has not begun **cannot** have completed, so if it disappears from
+Discord's list it must have been removed -- deletion is the only remaining
+explanation. `mergeArchive` drops such an event outright, with no audit log
+involved.
+
+WARNING: **Signal 2 requires TWO independent reads before it acts.** A single
+truncated Discord response, an edge-cache blip, or a guild hiccup looks exactly
+like a deletion, and acting on one observation would erase a real upcoming
+event. So an absence is recorded in `archive:status:v1` (`missingSince`) the
+first time it is seen and only acts once it has held for `VANISH_CONFIRM_MS`
+(10 minutes, i.e. two cron runs). An event that reappears is immediately
+forgotten, so a transient blip never accumulates.
+
+WARNING: **The tracking runs in the CRON, over the CHANNEL's events.** Two reasons,
+both load-bearing. A status write on every cache miss would double the Worker's
+KV writes against the free tier, so it cannot be on the read path. And the
+channel is the authority -- computing this from a cold KV cache would see
+nothing and silently do nothing on exactly the deployment that needed it.
+
+`GET /archive/health` reports any event currently awaiting confirmation as
+`pendingVanished`, so the window is observable rather than silent.
+
+**What is still not detectable:** a deletion of an event that had already
+**ended**, whose audit entry has since expired. Once the entry is gone, Discord
+exposes nothing that distinguishes it from a normal completion, and there is no
+third signal to fall back on. The practical impact is small -- such an event
+appears on the calendar as a past event, which is what it would look like had it
+happened -- and it is only reachable by deleting an already-finished event long
+after the fact.
 - Deleting or editing a message by hand IS an edit to the archive. That is
   intended: the channel is the truth. The one thing the next reconcile will undo
   is deleting the message of an event Discord still lists.

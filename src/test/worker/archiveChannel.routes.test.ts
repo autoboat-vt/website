@@ -374,3 +374,174 @@ describe("POST /manage/archive/seed", () => {
         expect([400, 401]).toContain(res.status);
     });
 });
+
+describe("vanished upcoming events (the non-expiring deletion signal)", () => {
+    // Discord's audit log expires, so a deletion older than its retention is
+    // invisible. But an event that vanished BEFORE it started cannot have
+    // completed, so it must have been removed. It takes TWO reads to act, or a
+    // truncated response would erase a real event.
+    //
+    // WARNING: This happens in the CRON, not on a page read. Tracking an absence
+    // means writing `archive:status:v1`, and a status write on every cache miss
+    // would double the Worker's KV writes against the free tier. Deletion is a
+    // scheduled concern; the read path only serves.
+    const upcomingRecord = {
+        id: "upcoming-1",
+        name: "Vanished Upcoming Meeting",
+        description: null,
+        start: "2099-01-01T19:00:00.000Z",
+        end: "2099-01-01T20:00:00.000Z",
+        status: "scheduled",
+        location: null,
+        userCount: null,
+        isRecurring: false,
+        image: null,
+        recurrenceRule: null,
+        channelId: SOFTWARE_VOICE,
+        audience: "public",
+        cancelledDates: [],
+    };
+
+    function archivedUpcoming(id = "m-up") {
+        const message = archiveMessage(id, "upcoming-1", "Vanished Upcoming Meeting");
+        return {
+            id: message.id,
+            content: message.content,
+            embeds: [
+                {
+                    description: `\`\`\`yaml\nname: x\n\`\`\`\n\`\`\`json\n${JSON.stringify(upcomingRecord)}\n\`\`\``,
+                },
+            ],
+        };
+    }
+
+    /** Run the cron's event reconcile the way Cloudflare would. */
+    async function runCron(opts: StubOptions & { kv?: ReturnType<typeof makeKv>; env?: Record<string, string> }) {
+        const kv = opts.kv ?? makeKv();
+        const calls = stubDiscord(opts);
+        const { ctx, promises } = makeCtx();
+        await worker.scheduled({} as never, { ...ENV, ...opts.env, EVENTS_KV: kv } as never, ctx as never);
+        // The archive reconcile is one of two jobs on this trigger; let both settle.
+        await Promise.all(promises);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        await Promise.all(promises);
+        return { kv, calls };
+    }
+
+    it("records the absence on the FIRST cron run without deleting", async () => {
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1", "events:v2": { fetchedAt: 0, events: [] } });
+        const { calls, kv: after } = await runCron({ kv, messages: [archivedUpcoming()] });
+        expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+        const status = after.writes["archive:status:v1"] as { missingSince?: Record<string, number> } | undefined;
+        expect(Object.keys(status?.missingSince ?? {})).toContain("upcoming-1");
+    });
+
+    it("drops it on a later cron run once the absence is confirmed", async () => {
+        const longAgo = Date.now() - 60 * 60 * 1000;
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": { fetchedAt: 0, events: [] },
+            "archive:status:v1": {
+                lastReconcile: null,
+                lastError: null,
+                auditWatermark: null,
+                missingSince: { "upcoming-1": longAgo },
+            },
+        });
+        const { calls, kv: after } = await runCron({ kv, messages: [archivedUpcoming()] });
+        const deletes = calls.filter((c) => c.method === "DELETE");
+        expect(deletes.length).toBe(1);
+        expect(deletes[0]?.url).toContain("m-up");
+        const written = after.writes["events:v2"] as { events: { id: string }[] };
+        expect(written.events.map((e) => e.id)).not.toContain("upcoming-1");
+    });
+
+    it("never drops an event Discord still lists", async () => {
+        const longAgo = Date.now() - 60 * 60 * 1000;
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": { fetchedAt: 0, events: [] },
+            "archive:status:v1": {
+                lastReconcile: null,
+                lastError: null,
+                auditWatermark: null,
+                missingSince: { "live-1": longAgo },
+            },
+        });
+        const { calls } = await runCron({
+            kv,
+            messages: [archiveMessage("m-live", "live-1", "Software Work Session")],
+        });
+        expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+    });
+});
+
+describe("absence tracking uses the CHANNEL, not the cache", () => {
+    // The regression this pins: tracking was computed from KV's cached events.
+    // With a cold cache it saw nothing, so it recorded nothing, and the
+    // non-expiring deletion signal silently did nothing on exactly the
+    // deployment that needed it. The channel is the authority, so tracking must
+    // read from there.
+    const upcoming = {
+        id: "upcoming-1",
+        name: "Upcoming Meeting",
+        description: null,
+        start: "2099-01-01T19:00:00.000Z",
+        end: "2099-01-01T20:00:00.000Z",
+        status: "scheduled",
+        location: null,
+        userCount: null,
+        isRecurring: false,
+        image: null,
+        recurrenceRule: null,
+        channelId: SOFTWARE_VOICE,
+        audience: "public",
+        cancelledDates: [],
+    };
+
+    function messageFor(id: string, eventId: string) {
+        return {
+            id,
+            content: `${ARCHIVE_MARKER}\n**x** | starts ${upcoming.start}`,
+            embeds: [
+                {
+                    description: `\`\`\`yaml\nname: x\n\`\`\`\n\`\`\`json\n${JSON.stringify({ ...upcoming, id: eventId })}\n\`\`\``,
+                },
+            ],
+        };
+    }
+
+    async function runCron(kv: ReturnType<typeof makeKv>, messages: ReturnType<typeof messageFor>[]) {
+        const calls = stubDiscord({ messages });
+        const { ctx, promises } = makeCtx();
+        await worker.scheduled({} as never, { ...ENV, EVENTS_KV: kv } as never, ctx as never);
+        await Promise.all(promises);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        await Promise.all(promises);
+        return { kv, calls };
+    }
+
+    it("tracks an absence that exists ONLY in the channel (cold cache)", async () => {
+        // Exactly the state a fresh deployment is in.
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1", "events:v2": { fetchedAt: 0, events: [] } });
+        const { kv: after } = await runCron(kv, [messageFor("m-up", "upcoming-1")]);
+        const status = after.writes["archive:status:v1"] as { missingSince?: Record<string, number> } | undefined;
+        expect(Object.keys(status?.missingSince ?? {})).toContain("upcoming-1");
+    });
+
+    it("drops such an event on a later run once the absence is confirmed", async () => {
+        const longAgo = Date.now() - 60 * 60 * 1000;
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": { fetchedAt: 0, events: [] },
+            "archive:status:v1": {
+                lastReconcile: null,
+                lastError: null,
+                auditWatermark: null,
+                missingSince: { "upcoming-1": longAgo },
+            },
+        });
+        const { calls } = await runCron(kv, [messageFor("m-up", "upcoming-1")]);
+        expect(calls.filter((c) => c.method === "DELETE").length).toBe(1);
+    });
+});

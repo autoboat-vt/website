@@ -744,12 +744,30 @@ event normalizes as `public` and the mislabel would be permanent. All three are
 asserted in `src/test/worker/archiveChannel.routes.test.ts`; that suite caught a
 real violation of rule 3 during development, so do not weaken it.
 
-WARNING: **There are NO tombstones.** Deleting an event deletes its message. The
-audit log (action type 102) is the only signal that separates a deletion from a
-completion, and it is best-effort and time-bounded: the reconciler pages
-backwards to a watermark stored in `archive:status:v1`, but a deletion whose
-audit entry has expired cannot be detected. Document it as "honored while the
-audit entry is still readable", never as absolute.
+WARNING: **There are NO tombstones.** Deleting an event deletes its message.
+
+WARNING: **There are TWO deletion signals, and the second one does not expire.**
+(1) The audit log, action type 102: exact, covers already-ended events, and is
+time-bounded because Discord expires entries -- page backwards against the
+`auditWatermark` in `archive:status:v1`. (2) **An event that vanished before it
+started**: it cannot have completed, so deletion is the only explanation, and
+`mergeArchive` drops it with no audit log involved.
+
+WARNING: **Signal 2 requires two independent observations.** One truncated Discord
+response looks exactly like a deletion, so `confirmedVanished` /
+`nextMissingSince` (in `archiveSync.ts`) record an absence the first time it is
+seen and only act after `VANISH_CONFIRM_MS` (10 min, two cron runs). A
+reappearing event is forgotten immediately. Reported as `pendingVanished` on
+`GET /archive/health` so the window is observable.
+
+WARNING: **Signal 2 runs in the CRON and reads the CHANNEL.** Not the read path (a
+status write per miss would double the KV write budget) and not the cache (the
+channel is the authority; a cold cache would see nothing and the signal would do
+nothing on a fresh deployment). Both were bugs caught during development.
+
+**Still not detectable:** deleting an event that had already ENDED once its
+audit entry expired. Nothing distinguishes that from a completion. It appears as
+a past event, which is what it would look like anyway.
 
 WARNING: **Records go in an embed, not message content.** Discord caps message
 content at 2000 characters and an event description can reach 1024 before JSON

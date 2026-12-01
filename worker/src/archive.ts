@@ -74,6 +74,10 @@ export const MAX_ARCHIVED_EVENTS = 2000;
  * zero-length or malformed event should still be treated as occupying its
  * start instant, so the start is the floor.
  */
+export function eventStartMs(event: CalendarEvent): number {
+    return new Date(event.start).getTime();
+}
+
 function eventEndMs(event: CalendarEvent): number {
     const start = new Date(event.start).getTime();
     const end = event.end ? new Date(event.end).getTime() : start;
@@ -131,6 +135,19 @@ function asArchived(event: CalendarEvent, nowMs: number): CalendarEvent {
  *    history. The fresh list is the source of truth for "still exists", so a
  *    stale audit entry can never remove a live event (see the `deletedIds`
  *    filter below).
+ * 2b. **An event that vanished before it ever started is dropped.** This is a
+ *    SECOND deletion signal, independent of the audit log, and it exists because
+ *    the audit log is time-bounded: a deletion older than Discord's retention
+ *    leaves no trace, so an event removed before it happened could otherwise
+ *    linger on the calendar forever. An event that has not started cannot have
+ *    completed, so -- once the caller has CONFIRMED the absence across more than
+ *    one read -- it must have been removed. The caller owns that confirmation
+ *    (`vanishedUnstartedIds`); this function only applies the rule, because a
+ *    single truncated Discord response must never be enough to drop an event.
+ *
+ *    `canceled` events are excluded: a called-off series is kept and styled
+ *    differently by design, so it is not this rule's business.
+ *
  * 3. **Every other event that fell out of the list is kept.** This is the
  *    retention case, and it is deliberately unconditional: Discord drops an
  *    event from the list for exactly two reasons -- it completed, or it was
@@ -152,6 +169,7 @@ export function mergeArchive(
     now: Date,
     retentionMs: number = KEEP_FOREVER_MS,
     deletedIds: ReadonlySet<string> = new Set<string>(),
+    vanishedUnstartedIds: ReadonlySet<string> = new Set<string>(),
 ): CalendarEvent[] {
     const nowMs = now.getTime();
     const freshIds = new Set(fresh.map((e) => e.id));
@@ -165,6 +183,10 @@ export function mergeArchive(
         // and dropping it would race a re-created (or merely re-fetched) event
         // out of the calendar -- so the fresh list wins.
         .filter((e) => !deletedIds.has(e.id))
+        // Rule 2b: confirmed-vanished before it started. The caller only names an
+        // id here after seeing it absent across more than one read, and only
+        // when it had not started, so this cannot erase a real upcoming event.
+        .filter((e) => !(vanishedUnstartedIds.has(e.id) && eventStartMs(e) > nowMs && e.status !== "canceled"))
         // Rule 4: a record we cannot date is unusable rather than merely old.
         .filter((e) => !Number.isNaN(eventEndMs(e)))
         // Rule 5: always true at the default KEEP_FOREVER_MS.

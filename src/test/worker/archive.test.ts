@@ -21,6 +21,7 @@ import {
     mergeArchive,
     parseCacheEntry,
 } from "../../../worker/src/archive";
+import { confirmedVanished, nextMissingSince } from "../../../worker/src/archiveSync";
 import type { CalendarEvent } from "../../../worker/src/events";
 
 /** A minimal `CalendarEvent`; only the fields the merge reads are meaningful. */
@@ -388,5 +389,100 @@ describe("isFresh", () => {
         // Clock skew between the writer and the reader shouldn't cause a
         // refetch storm.
         expect(isFresh({ fetchedAt: NOW.getTime() + 1_000, events: [] }, NOW, TTL_MS)).toBe(true);
+    });
+});
+
+describe("vanished upcoming events (the second deletion signal)", () => {
+    // The audit log expires, so a deletion older than Discord's retention leaves
+    // no trace. An event that vanished BEFORE it started cannot have completed,
+    // so it must have been removed -- but only once the absence is confirmed,
+    // because one truncated response looks identical to a deletion.
+    const upcoming = event({ id: "upcoming-1", start: "2099-01-01T19:00:00.000Z", end: "2099-01-01T20:00:00.000Z" });
+
+    it("keeps an upcoming event when its absence is not yet confirmed", () => {
+        const merged = mergeArchive([upcoming], [], NOW, KEEP_FOREVER_MS, new Set(), new Set());
+        expect(merged.map((e) => e.id)).toEqual(["upcoming-1"]);
+    });
+
+    it("drops an upcoming event whose absence IS confirmed", () => {
+        const merged = mergeArchive([upcoming], [], NOW, KEEP_FOREVER_MS, new Set(), new Set(["upcoming-1"]));
+        expect(merged).toEqual([]);
+    });
+
+    it("never drops an event Discord still lists, confirmed or not", () => {
+        // Fresh wins: a re-created or re-fetched event must not be erased by a
+        // stale confirmation.
+        const merged = mergeArchive([upcoming], [upcoming], NOW, KEEP_FOREVER_MS, new Set(), new Set(["upcoming-1"]));
+        expect(merged.map((e) => e.id)).toEqual(["upcoming-1"]);
+    });
+
+    it("never drops a canceled event, which is kept by design", () => {
+        const canceled = { ...upcoming, status: "canceled" as const };
+        const merged = mergeArchive([canceled], [], NOW, KEEP_FOREVER_MS, new Set(), new Set(["upcoming-1"]));
+        expect(merged.map((e) => e.id)).toEqual(["upcoming-1"]);
+    });
+
+    it("never drops an event that has already started", () => {
+        // A started event may legitimately have completed, and completion is not
+        // a deletion -- the audit log is the only signal there.
+        const started = pastEvent("started-1", 1);
+        const merged = mergeArchive([started], [], NOW, KEEP_FOREVER_MS, new Set(), new Set(["started-1"]));
+        expect(merged.map((e) => e.id)).toEqual(["started-1"]);
+    });
+
+    it("does not depend on the audit log at all", () => {
+        // The whole point: this works when the audit log is unavailable or has
+        // aged out. No deletedIds are passed here.
+        const merged = mergeArchive([upcoming], [], NOW, KEEP_FOREVER_MS, new Set(), new Set(["upcoming-1"]));
+        expect(merged).toEqual([]);
+    });
+});
+
+describe("confirmedVanished / nextMissingSince", () => {
+    const NOW_MS = NOW.getTime();
+    const upcoming = (id: string) => event({ id, start: "2099-01-01T19:00:00.000Z", end: "2099-01-01T20:00:00.000Z" });
+
+    it("does not confirm an absence on its FIRST observation", () => {
+        // One read is not evidence. A truncated Discord response looks exactly
+        // like a deletion.
+        const since = nextMissingSince([upcoming("a")], [], null, NOW);
+        expect(since.a).toBe(NOW_MS);
+        expect(confirmedVanished([upcoming("a")], [], since, NOW).size).toBe(0);
+    });
+
+    it("confirms once the absence has held across the window", () => {
+        const since = { a: NOW_MS - 11 * 60 * 1000 };
+        expect(confirmedVanished([upcoming("a")], [], since, NOW).has("a")).toBe(true);
+    });
+
+    it("forgets an absence when the event reappears", () => {
+        // A transient blip must not accumulate toward a drop later.
+        const since = nextMissingSince([upcoming("a")], [upcoming("a")], { a: NOW_MS - 600_000 }, NOW);
+        expect(since).toEqual({});
+    });
+
+    it("keeps the FIRST observation time across runs", () => {
+        // Otherwise the window would restart every run and never elapse.
+        const first = NOW_MS - 300_000;
+        const since = nextMissingSince([upcoming("a")], [], { a: first }, NOW);
+        expect(since.a).toBe(first);
+    });
+
+    it("ignores events that have already started", () => {
+        // They may have completed; completion is not deletion.
+        const started = pastEvent("started", 1);
+        const since = nextMissingSince([started], [], { started: NOW_MS - 600_000 }, NOW);
+        expect(since).toEqual({});
+        expect(confirmedVanished([started], [], { started: NOW_MS - 600_000 }, NOW).size).toBe(0);
+    });
+
+    it("ignores canceled events, which are kept by design", () => {
+        const canceled = { ...upcoming("c"), status: "canceled" as const };
+        expect(confirmedVanished([canceled], [], { c: NOW_MS - 600_000 }, NOW).size).toBe(0);
+    });
+
+    it("handles a null missingSince map from an older status value", () => {
+        expect(confirmedVanished([upcoming("a")], [], null, NOW).size).toBe(0);
+        expect(nextMissingSince([upcoming("a")], [], null, NOW).a).toBe(NOW_MS);
     });
 });
