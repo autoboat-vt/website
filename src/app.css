@@ -2623,31 +2623,55 @@
         opacity: 0.4;
     }
 
+    /* Row, not a column: `.calendar-header__controls` centers each child
+       vertically, so a control that is taller than its siblings (button plus a
+       line underneath) pushes its BUTTON above the rest of the row and the
+       whole header looks misaligned. Side by side, this control's height is
+       the button's height and the status line reads as a caption beside it.
+       It stays in the flow (not absolutely positioned like the filter and
+       subscribe panels) so a long message can never overlap the month grid. */
     .calendar-archive-refresh {
+        /* Containing block for the empty status line, which is visually hidden
+           rather than `display: none` (see below) and must not escape to
+           `.calendar-header`. */
+        position: relative;
         display: inline-flex;
-        flex-direction: column;
-        /* Centered so the button stays visually centered over its own status
-           line; the line itself is left-aligned inside its capped width. */
         align-items: center;
-        gap: 0.25rem;
-        /* Keeps the confirmation line from stretching the controls row wide
-           when a run reports several counts. */
-        max-width: 15rem;
+        gap: 0.5rem;
+        /* Cap so a run that reports several counts cannot stretch the header
+           row; the message wraps within this instead. */
+        max-width: 20rem;
     }
 
     /* WARNING: Nested under the wrapper on purpose. `.card p` is (0,1,1) and
        this was written as a bare single class (0,1,0), so the card's
        `font-size: clamp(14px, 2.2vw, 20px)` / `line-height: 1.6` won and the
-       confirmation rendered at 20px on two rows. Same trap the subscribe and
-       filter panels document. */
+       confirmation rendered at 20px across two rows instead of as a caption.
+       Same trap the subscribe and filter panels document. */
     .calendar-archive-refresh .calendar-archive-refresh__status {
-        /* Empty until a run finishes, so collapse rather than reserving space. */
         margin: 0;
+        /* Two short lines at most: this is a receipt for a one-click action,
+           not prose. */
+        max-width: 12rem;
         font-size: 0.6875rem;
-        line-height: 1.4;
-        /* Secondary information, not a label -- quiet next to the button but
-           still readable against the card surface. */
+        line-height: 1.35;
+        /* Secondary information. `--color-hovercolor` is the token that stays
+           AA on BOTH surfaces (10.79:1 light, 8.88:1 dark), which an opacity
+           wash on `--color-fontcolor` cannot guarantee. */
         color: var(--color-hovercolor);
+    }
+
+    /* Empty live region: kept in the DOM (and the accessibility tree) so
+       `aria-live` is already observing it when the first result lands -- a
+       `display: none` region can be created too late to announce. Taken out of
+       flow so it costs no gap in the header row while it is empty. */
+    .calendar-archive-refresh .calendar-archive-refresh__status:empty {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
     }
 
     .calendar-archive-refresh .calendar-archive-refresh__status--error {
@@ -2661,10 +2685,6 @@
 
     .dark .calendar-archive-refresh .calendar-archive-refresh__status--error {
         color: #ee7a20;
-    }
-
-    .calendar-archive-refresh .calendar-archive-refresh__status:empty {
-        display: none;
     }
 
     .calendar-archive-refresh__spin {

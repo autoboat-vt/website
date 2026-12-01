@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Loader2, RefreshCw } from "lucide-react";
+import { Check, Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { loadSession, ManageError, type ManageSession, reconcileArchive } from "../lib/eventManage";
 
@@ -89,8 +89,6 @@ export default function ArchiveRefresh() {
             >
                 {busy ? (
                     <Loader2 size={14} className="calendar-archive-refresh__spin" aria-hidden="true" />
-                ) : error ? (
-                    <AlertCircle size={14} aria-hidden="true" />
                 ) : message ? (
                     <Check size={14} aria-hidden="true" />
                 ) : (
@@ -104,9 +102,7 @@ export default function ArchiveRefresh() {
             <p
                 role="status"
                 aria-live="polite"
-                className={`calendar-archive-refresh__status${
-                    error ? " calendar-archive-refresh__status--error" : ""
-                }`}
+                className={`calendar-archive-refresh__status${error ? " calendar-archive-refresh__status--error" : ""}`}
             >
                 {error ?? message ?? ""}
             </p>
