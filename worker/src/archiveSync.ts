@@ -66,6 +66,14 @@ export interface ReconcileResult {
     /** Non-fatal problems (a message that could not be written, a failed edit). */
     warnings: string[];
     /**
+     * Unreadable messages removed and re-posted in the current format.
+     *
+     * NOTE: Non-zero means the channel held messages with no usable record -- the
+     * usual cause is an embed stripped for a missing EMBED_LINKS permission, or
+     * messages posted before the record moved into the message content.
+     */
+    repaired?: number;
+    /**
      * Event id -> Discord message id, for everything verified present after this
      * run (posted, edited, or unchanged).
      *
@@ -409,6 +417,12 @@ export async function reconcileArchiveChannel(options: {
      * a channel it merely cannot read.
      */
     knownMessageIds?: Record<string, string> | null;
+    /**
+     * Set false to leave unreadable messages alone instead of repairing them.
+     * The seed passes false: it only adds, and deleting there would break its
+     * promise never to destroy anything.
+     */
+    repairUnreadable?: boolean;
 }): Promise<
     | {
           ok: true;
@@ -470,13 +484,34 @@ export async function reconcileArchiveChannel(options: {
     const knownIds = options.knownMessageIds ?? {};
     const existing = new Map(read.archived.map((entry) => [entry.event.id, entry]));
     let usedKnownIds = false;
+    // Ids whose message holds NO readable record.
+    //
+    // WARNING: A message can exist and still be worthless -- Discord strips an embed
+    // when the bot cannot embed links, and messages posted before the record
+    // moved into the content hold nothing a reader can parse. Counting those as
+    // "archived" would leave the CHANNEL, which is supposed to be the
+    // authoritative copy, permanently empty of data while the cache claimed it
+    // was fine.
+    //
+    // Such a message is REPAIRED: the event is posted again in the current
+    // format and the unreadable message is removed, so the channel converges on
+    // a readable archive.
+    // What THIS read actually parsed. Computed here rather than threaded in:
+    // the reconcile owns the read, so it is the only place that can know.
+    const verifiedMessageIds = new Set(read.archived.map((entry) => entry.event.id));
+    const unreadable: string[] = [];
     for (const event of options.cached) {
         if (existing.has(event.id)) continue;
         const messageId = knownIds[event.id];
         if (!messageId) continue;
-        existing.set(event.id, { messageId, event });
         usedKnownIds = true;
+        if (!verifiedMessageIds.has(event.id)) {
+            unreadable.push(messageId);
+            continue;
+        }
+        existing.set(event.id, { messageId, event });
     }
+    if (options.repairUnreadable === false) unreadable.length = 0;
     const existingEntries = [...existing.values()];
     // The second deletion signal, computed over the AUTHORITATIVE set (the
     // channel), not the cache. An event that vanished before it started cannot
@@ -493,6 +528,24 @@ export async function reconcileArchiveChannel(options: {
     );
     const nextMissing = nextMissingSince(stored, options.live, options.missingSince ?? null, options.now);
 
+    // Repair: remove messages that hold no readable record BEFORE the diff runs,
+    // so the events they belonged to look unarchived and are posted again in the
+    // current format. Deletion here is safe in a way the ordinary delete path is
+    // not: each id came from our own records and its message was already proven
+    // unparseable, so nothing readable is being thrown away.
+    let repaired = 0;
+    if (unreadable.length > 0) {
+        for (const messageId of unreadable) {
+            const removed = await deleteArchiveMessage(options.token, options.channelId, messageId);
+            if (removed.ok) repaired++;
+        }
+        // Drop their recorded ids so the diff cannot treat them as archived.
+        const unreadableSet = new Set(unreadable);
+        for (const [eventId, messageId] of Object.entries(knownIds)) {
+            if (unreadableSet.has(messageId)) delete knownIds[eventId];
+        }
+    }
+
     const result = await applyArchiveDiff(options.token, options.channelId, desired, existingEntries);
     // Carry forward ids for events the diff did not touch (unchanged, or posted
     // and confirmed here). Anything absent means "not known to be archived".
@@ -501,6 +554,7 @@ export async function reconcileArchiveChannel(options: {
         const known = result.messageIds[event.id] ?? existing.get(event.id)?.messageId ?? knownIds[event.id];
         if (known) messageIds[event.id] = known;
     }
+    result.repaired = repaired;
     return {
         ok: true,
         events: desired,

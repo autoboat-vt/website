@@ -580,9 +580,13 @@ describe("idempotency without a working read", () => {
             },
         });
         const { calls } = await call("/events", { kv, messages: [] });
-        // Exactly ONE post: the officer event, which has no recorded id. Before
-        // this fix it was two, because live-1 was re-posted despite being known.
-        expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+        // live-1's message is NOT in the read, so it is UNVERIFIED and gets
+        // repaired: deleted, then re-posted in the current format. That is two
+        // posts (live-1 and the officer event), which is correct -- a recorded
+        // id alone no longer counts as archived, because a message can exist and
+        // still hold no readable record.
+        expect(calls.filter((c) => c.method === "POST")).toHaveLength(2);
+        expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     });
 
     it("still posts an event with no recorded message id", async () => {
@@ -674,7 +678,8 @@ describe("a recreated channel must be rebuilt, not skipped", () => {
             },
         });
         const { calls } = await call("/events", { kv, messages: [] });
-        // live-1 is known-archived here, so only the officer event is posted.
-        expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+        // Recorded for the right channel, but absent from the read, so it is
+        // unverified and repaired rather than silently trusted.
+        expect(calls.filter((c) => c.method === "POST")).toHaveLength(2);
     });
 });
