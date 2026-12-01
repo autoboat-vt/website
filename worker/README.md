@@ -1099,7 +1099,16 @@ These are enforced in `worker/src/archiveSync.ts` and asserted in
   fetches Discord, reads the audit log, and diffs. A no-op run writes nothing to
   the channel.
 - `POST /manage/archive/reconcile` runs the same reconcile on demand, for when
-  you do not want to wait for the cron.
+  you do not want to wait for the cron. The officers calendar (`/calendar/officers`)
+  exposes it as the **Update archive** button (`src/components/ArchiveRefresh.tsx`);
+  the public calendar does not, since it has no business offering a control over
+  an officer-only channel.
+
+  WARNING: **Message creates are rate limited** at roughly 5 per 5 seconds per
+  channel. A seed posting the whole history back-to-back WILL hit 429s, so
+  `withRetry` in `archiveDiscord.ts` honours Discord's `retry_after` and backs
+  off. This was discovered in production: the first seed reported "19 missing"
+  while actually posting 7, because throttled posts were counted as failures.
 - Deleting an event deletes its archive message. There are **no tombstones** --
   the team decided a deleted event should disappear, not linger as history. The
   audit log is the only signal that separates "deleted" from "completed", so the

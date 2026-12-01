@@ -1,5 +1,6 @@
 import { AlertCircle, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ArchiveRefresh from "../components/ArchiveRefresh";
 import CalendarFilter from "../components/CalendarFilter";
 import CalendarSubscribe from "../components/CalendarSubscribe";
 import Card from "../components/Card";
@@ -445,6 +446,12 @@ export default function Calendar({ variant = "public" }: CalendarProps) {
                                 sign-in affordance, which explains the officer
                                 requirement when Discord declines. */}
                             <EventCreator onCreated={poll} />
+                            {/* Officers only: runs the archive reconcile on
+                                demand instead of waiting for the 15-minute
+                                cron. Rendered for the officer variant only --
+                                the public calendar has no business offering a
+                                control over an officer-only channel. */}
+                            {variant === "officer" && <ArchiveRefresh />}
                         </div>
                     </div>
 

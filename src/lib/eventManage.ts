@@ -385,3 +385,33 @@ export async function deleteEvent(session: ManageSession, eventId: string): Prom
     });
     if (!res.ok) throw await errorFromResponse(res);
 }
+
+/** What a reconcile did, for the button's confirmation message. */
+export interface ArchiveReconcileResult {
+    reconciled: true;
+    posted: number;
+    edited: number;
+    deleted: number;
+    unchanged: number;
+    tooLarge: string[];
+    warnings: string[];
+}
+
+/**
+ * Ask the Worker to reconcile the Discord archive channel with Discord now.
+ *
+ * The cron does this every 15 minutes; this lets an officer do it on demand
+ * rather than waiting. Throws `ManageError` on failure with the same statuses as
+ * `createEvent` (401 expired session, 403 lost the officer role), plus 409 when
+ * the archive is not configured or has not been seeded -- the Worker's `reason`
+ * explains which.
+ */
+export async function reconcileArchive(session: ManageSession): Promise<ArchiveReconcileResult> {
+    const res = await fetch(`${MANAGE_URL}/archive/reconcile`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.token}` },
+        cache: "no-store",
+    });
+    if (!res.ok) throw await errorFromResponse(res);
+    return (await res.json()) as ArchiveReconcileResult;
+}

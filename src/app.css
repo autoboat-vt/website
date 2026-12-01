@@ -786,6 +786,45 @@
         gap: 0.5rem;
     }
 
+    /* The archive refresh sits beside the other header controls. It stays in
+       the flow (not absolutely positioned like the filter/subscribe panels) so
+       its inline status message can wrap under the button rather than
+       overlapping the month grid. */
+    .calendar-archive-refresh {
+        display: inline-flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.15rem;
+    }
+
+    .calendar-archive-refresh__status {
+        /* Empty until a run finishes, so collapse rather than reserving space. */
+        margin: 0;
+        font-size: 0.75rem;
+        line-height: 1.2;
+        max-width: 18rem;
+    }
+
+    .calendar-archive-refresh__status:empty {
+        display: none;
+    }
+
+    .calendar-archive-refresh__spin {
+        animation: calendar-archive-spin 1s linear infinite;
+    }
+
+    @keyframes calendar-archive-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .calendar-archive-refresh__spin {
+            animation: none;
+        }
+    }
+
     .calendar-nav-btn {
         display: inline-flex;
         align-items: center;

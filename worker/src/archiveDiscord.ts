@@ -40,7 +40,35 @@ const MESSAGES_PER_PAGE = 100;
 const MAX_MESSAGE_PAGES = 20;
 
 /** Result of one Discord REST call, with the failure flattened. */
-type DiscordResult<T> = { ok: true; data: T } | { ok: false; status: number; detail: string };
+type DiscordResult<T> =
+    | { ok: true; data: T }
+    | { ok: false; status: number; detail: string; retryAfterMs?: number | null };
+
+/**
+ * How long Discord asked us to wait, in ms, or null when it did not say.
+ *
+ * WARNING: Discord reports `retry_after` in seconds on most routes but in
+ * MILLISECONDS on a few; the body also carries `retry_after` beside the
+ * `Retry-After` header. Reading both and taking the smaller sane value avoids a
+ * five-second wait becoming five thousand, which would look like a hang.
+ */
+async function readRetryAfter(res: Response): Promise<number | null> {
+    const header = Number.parseFloat(res.headers.get("Retry-After") ?? "");
+    let body: number | null = null;
+    try {
+        const parsed = (await res.clone().json()) as { retry_after?: unknown };
+        if (typeof parsed.retry_after === "number" && Number.isFinite(parsed.retry_after)) {
+            body = parsed.retry_after;
+        }
+    } catch {
+        // No body, or not JSON. The header is enough.
+    }
+    const candidates = [header, body].filter((n): n is number => n !== null && Number.isFinite(n) && n >= 0);
+    if (candidates.length === 0) return null;
+    const smallest = Math.min(...candidates);
+    // Anything above ~60 is almost certainly milliseconds.
+    return smallest > 60 ? smallest : smallest * 1000;
+}
 
 /** Call the Discord REST API with the bot token. */
 async function discordRequest(
@@ -67,9 +95,20 @@ async function discordRequest(
             signal: controller.signal,
         });
         if (!res.ok) {
-            // Status only. The body can carry token-adjacent detail, and this
-            // value reaches logs.
-            return { ok: false, status: res.status, detail: `discord returned ${res.status}` };
+            // Discord signals throttling with 429 plus a retry_after in SECONDS
+            // (or milliseconds, depending on the endpoint -- it sends both
+            // shapes). Surfaced to the caller so it can wait and retry;
+            // silently treating this as a permanent failure is what made a seed
+            // report "19 missing" when it was simply being throttled.
+            const retryAfter = res.status === 429 ? await readRetryAfter(res) : null;
+            // Status only otherwise: the body can carry token-adjacent detail,
+            // and this value reaches logs.
+            return {
+                ok: false,
+                status: res.status,
+                detail: `discord returned ${res.status}`,
+                retryAfterMs: retryAfter,
+            };
         }
         // 204 on edit/delete has no body to parse.
         if (res.status === 204) return { ok: true, data: null };
@@ -147,12 +186,14 @@ export async function editArchiveMessage(
     messageId: string,
     payload: ArchiveMessagePayload,
 ): Promise<{ ok: true } | { ok: false; detail: string }> {
-    const result = await discordRequest(
-        token,
-        "PATCH",
-        `/channels/${channelId}/messages/${messageId}`,
-        payload,
-        "Updated by the AutoBoat website",
+    const result = await withRetry(() =>
+        discordRequest(
+            token,
+            "PATCH",
+            `/channels/${channelId}/messages/${messageId}`,
+            payload,
+            "Updated by the AutoBoat website",
+        ),
     );
     if (!result.ok) return { ok: false, detail: `${result.detail} editing archive message ${messageId}` };
     return { ok: true };
@@ -164,12 +205,14 @@ export async function deleteArchiveMessage(
     channelId: string,
     messageId: string,
 ): Promise<{ ok: true } | { ok: false; detail: string }> {
-    const result = await discordRequest(
-        token,
-        "DELETE",
-        `/channels/${channelId}/messages/${messageId}`,
-        undefined,
-        "Removed by the AutoBoat website",
+    const result = await withRetry(() =>
+        discordRequest(
+            token,
+            "DELETE",
+            `/channels/${channelId}/messages/${messageId}`,
+            undefined,
+            "Removed by the AutoBoat website",
+        ),
     );
     if (!result.ok) {
         // Already gone is success: a delete that raced another delete has still
@@ -196,4 +239,45 @@ export async function verifyArchiveChannel(
     if (!result.ok) return { ok: false, detail: `${result.detail} reading channel ${channelId}` };
     const name = (result.data as { name?: unknown } | null)?.name;
     return { ok: true, name: typeof name === "string" ? name : channelId };
+}
+
+/**
+ * MESSAGE CREATES ARE RATE LIMITED, and this is the fix for the seed failure.
+ *
+ * Discord allows roughly 5 message creates per 5 seconds per channel. A seed
+ * that posts 19 events in a tight loop gets 429s from about the sixth onward,
+ * which looked like "19 missing" and reported the archive as broken when it had
+ * actually half-worked.
+ *
+ * Retries only on 429, and only a bounded number of times, so a genuinely
+ * misconfigured channel (`403`) still fails immediately rather than after a
+ * minute of waiting. Backs off by Discord's own `retry_after`.
+ */
+/** Ceiling on one retry pause, so a hostile or odd header cannot stall a run. */
+const MAX_RETRY_WAIT_MS = 5_000;
+
+/** Total attempts per write, including the first. */
+const MAX_ATTEMPTS = 6;
+
+async function withRetry(
+    call: () => Promise<DiscordResult<unknown>>,
+    attempts = MAX_ATTEMPTS,
+): Promise<DiscordResult<unknown>> {
+    let last: DiscordResult<unknown> | null = null;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+        const result = await call();
+        if (result.ok) return result;
+        last = result;
+        if (result.status !== 429) return result;
+        // No hint means a fixed, conservative pause. Discord's per-channel
+        // message-create limit is about 5 per 5 seconds, so a 429 with no hint
+        // is most likely a bucket just filled: wait a full window.
+        const waitMs = Math.min(result.retryAfterMs ?? 1_200, MAX_RETRY_WAIT_MS);
+        await sleep(waitMs);
+    }
+    return last as DiscordResult<unknown>;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
 }

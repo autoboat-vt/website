@@ -761,6 +761,21 @@ NOTE: `applyArchiveDiff` writes posts and edits before deletes, so a mid-run
 failure leaves the channel with a superset rather than a gap. Duplicate messages
 for one id are cleaned up by keeping the first and deleting the rest.
 
+WARNING: **Discord rate limits message creates** at about 5 per 5 seconds per
+channel, so a seed or a large reconcile WILL get 429s. `withRetry` in
+`archiveDiscord.ts` honours `retry_after` (seconds on most routes, milliseconds
+on some -- `readRetryAfter` takes the smaller sane reading) and caps the pause.
+Without it, a first seed reported "19 missing" while having posted 7: throttled
+posts were counted as failures and every run re-posted the history.
+
+WARNING: **Seed verification uses CONFIRMED writes, not a read-back.**
+`ReconcileResult.confirmed` collects the event ids whose post/edit Discord
+acknowledged, and `handleArchiveSeed` compares against that set. A read issued
+immediately after a burst of creates could come back without the newest messages,
+which made every run believe it had posted nothing. A DM message id is proof the
+write landed; a later read is only an observation. The read is still attempted
+and its results are ADDED to the confirmed set, never used to subtract.
+
 ## Worker env configuration
 
 `worker/wrangler.jsonc` holds public config as `vars`:

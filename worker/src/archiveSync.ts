@@ -37,6 +37,17 @@ import type { CalendarEvent } from "./events";
 export interface ReconcileResult {
     /** Events posted to the channel for the first time. */
     posted: number;
+    /**
+     * Ids of the events whose posts/edits Discord CONFIRMED in this run.
+     *
+     * WARNING: The seed verifies against this, not against a read-back. A read
+     * immediately after a burst of creates can come back missing the newest
+     * messages, which made every seed run believe it had posted nothing and
+     * re-post the whole history -- turning a slow seed into a rate-limit storm.
+     * A message id returned by Discord is proof the write landed; a read is a
+     * later, weaker observation of the same fact.
+     */
+    confirmed: string[];
     /** Events whose message was rewritten because the record changed. */
     edited: number;
     /** Messages removed: deletions, retention prunes, and duplicates. */
@@ -58,7 +69,7 @@ export interface ReconcileResult {
 
 /** An empty result, used when a reconcile is skipped. */
 export function emptyReconcileResult(): ReconcileResult {
-    return { posted: 0, edited: 0, deleted: 0, unchanged: 0, tooLarge: [], warnings: [] };
+    return { posted: 0, edited: 0, deleted: 0, unchanged: 0, tooLarge: [], warnings: [], confirmed: [] };
 }
 
 /**
@@ -160,6 +171,15 @@ export async function applyArchiveDiff(
     const result = emptyReconcileResult();
     const diff = diffArchive(desired, existing);
     result.unchanged = diff.unchanged;
+    // An event whose message already matches IS present, so it counts as
+    // confirmed ground for the seed's verification.
+    const alreadyPresent = new Set(desired.map((event) => event.id));
+    for (const archived of existing) {
+        const target = archived.event;
+        if (alreadyPresent.has(target.id) && !diff.toEdit.some((entry) => entry.event.id === target.id)) {
+            if (!diff.toPost.some((event) => event.id === target.id)) result.confirmed.push(target.id);
+        }
+    }
 
     for (const event of diff.toPost) {
         const payload = renderArchiveMessage(event);
@@ -173,6 +193,7 @@ export async function applyArchiveDiff(
             continue;
         }
         result.posted++;
+        result.confirmed.push(event.id);
     }
 
     for (const { messageId, event } of diff.toEdit) {
@@ -187,6 +208,7 @@ export async function applyArchiveDiff(
             continue;
         }
         result.edited++;
+        result.confirmed.push(event.id);
     }
 
     if (options.allowDeletes !== false) {

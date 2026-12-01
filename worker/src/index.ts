@@ -1232,12 +1232,20 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
         allowDeletes: false,
     });
 
+    // Verify against what Discord CONFIRMED, not against a read-back.
+    //
+    // WARNING: A read immediately after a burst of creates can return without the
+    // newest messages. Verifying against that made every seed run believe it had
+    // posted nothing, re-post the whole history, and turn one slow seed into a
+    // rate-limit storm. A message id returned by the create IS the proof; the
+    // read is only a later observation. A read is still attempted, but purely
+    // to ADD to the confirmed set, never to subtract from it.
+    const confirmed = new Set(seeded.confirmed);
     const verify = await readArchiveChannel(env.DISCORD_BOT_TOKEN, channelId);
-    if (!verify.ok) {
-        return managementError(env, 502, `Seeded, but the verification read failed: ${verify.detail}`);
+    if (verify.ok) {
+        for (const entry of verify.archived) confirmed.add(entry.event.id);
     }
-    const present = new Set(verify.archived.map((entry) => entry.event.id));
-    const missing = desired.filter((event) => !present.has(event.id)).map((event) => event.id);
+    const missing = desired.filter((event) => !confirmed.has(event.id)).map((event) => event.id);
 
     if (missing.length > 0 || seeded.tooLarge.length > 0) {
         // Do NOT set the flag: an incomplete channel must stay inert rather than
