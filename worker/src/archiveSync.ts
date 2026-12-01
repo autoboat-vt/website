@@ -499,13 +499,28 @@ export async function reconcileArchiveChannel(options: {
     // What THIS read actually parsed. Computed here rather than threaded in:
     // the reconcile owns the read, so it is the only place that can know.
     const verifiedMessageIds = new Set(read.archived.map((entry) => entry.event.id));
+
+    // CAN THIS READ BE TRUSTED TO PROVE ABSENCE?
+    //
+    // WARNING: This gate is load-bearing and its absence caused a repair storm. When
+    // the read returns NOTHING while recorded ids exist, that is "the bot cannot
+    // read this channel", not "every message is unreadable". Repairing on that
+    // basis deletes and re-posts the whole archive on every single reconcile --
+    // an infinite churn loop, and far worse than the problem repair solves.
+    //
+    // Absence is only evidence when the read demonstrably worked: it returned at
+    // least one parseable message. Then a specific known id missing from it
+    // really is an unreadable message. Otherwise the recorded ids are trusted as
+    // before and nothing is repaired.
+    const readProvesAbsence = read.archived.length > 0;
+
     const unreadable: string[] = [];
     for (const event of options.cached) {
         if (existing.has(event.id)) continue;
         const messageId = knownIds[event.id];
         if (!messageId) continue;
         usedKnownIds = true;
-        if (!verifiedMessageIds.has(event.id)) {
+        if (readProvesAbsence && !verifiedMessageIds.has(event.id)) {
             unreadable.push(messageId);
             continue;
         }

@@ -1,4 +1,4 @@
-import { Check, Loader2, RefreshCw } from "lucide-react";
+import { AlertCircle, Check, Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { loadSession, ManageError, type ManageSession, reconcileArchive } from "../lib/eventManage";
 
@@ -48,12 +48,20 @@ export default function ArchiveRefresh() {
         setMessage(null);
         try {
             const result = await reconcileArchive(current);
-            const parts = [`${result.posted} posted`, `${result.edited} edited`, `${result.deleted} removed`];
+            // Only report what actually happened: "0 edited, 0 removed" is
+            // noise that pushed this line onto a second row in the header.
+            const parts: string[] = [];
+            if (result.posted > 0) parts.push(`${result.posted} posted`);
+            if (result.edited > 0) parts.push(`${result.edited} edited`);
+            if (result.deleted > 0) parts.push(`${result.deleted} removed`);
             if (result.unchanged > 0) parts.push(`${result.unchanged} unchanged`);
+            const summary = parts.length > 0 ? parts.join(", ") : "nothing to change";
+            const warningCount = result.warnings.length;
+            const warningLabel = warningCount === 1 ? "1 warning" : `${warningCount} warnings`;
             setMessage(
-                result.warnings.length > 0
-                    ? `Archive updated: ${parts.join(", ")}. ${result.warnings.length} warning(s) -- see the Worker log.`
-                    : `Archive updated: ${parts.join(", ")}.`,
+                warningCount > 0
+                    ? `Archive updated: ${summary}. ${warningLabel} -- see the Worker log.`
+                    : `Archive updated: ${summary}.`,
             );
         } catch (err) {
             // A 401 or 403 is not a generic failure: it means the session is
@@ -81,6 +89,8 @@ export default function ArchiveRefresh() {
             >
                 {busy ? (
                     <Loader2 size={14} className="calendar-archive-refresh__spin" aria-hidden="true" />
+                ) : error ? (
+                    <AlertCircle size={14} aria-hidden="true" />
                 ) : message ? (
                     <Check size={14} aria-hidden="true" />
                 ) : (
@@ -89,8 +99,15 @@ export default function ArchiveRefresh() {
                 {busy ? "Updating" : "Update archive"}
             </button>
             {/* Announced politely so a screen reader hears the outcome without
-                stealing focus from the button. */}
-            <p role="status" aria-live="polite" className="calendar-archive-refresh__status">
+                stealing focus from the button. The class is nested under the
+                wrapper on purpose -- see the CSS note. */}
+            <p
+                role="status"
+                aria-live="polite"
+                className={`calendar-archive-refresh__status${
+                    error ? " calendar-archive-refresh__status--error" : ""
+                }`}
+            >
                 {error ?? message ?? ""}
             </p>
         </div>

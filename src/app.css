@@ -2626,24 +2626,44 @@
     .calendar-archive-refresh {
         display: inline-flex;
         flex-direction: column;
-        align-items: flex-start;
-        gap: 0.15rem;
+        /* Centered so the button stays visually centered over its own status
+           line; the line itself is left-aligned inside its capped width. */
+        align-items: center;
+        gap: 0.25rem;
+        /* Keeps the confirmation line from stretching the controls row wide
+           when a run reports several counts. */
+        max-width: 15rem;
     }
 
-    .calendar-archive-refresh__status {
+    /* WARNING: Nested under the wrapper on purpose. `.card p` is (0,1,1) and
+       this was written as a bare single class (0,1,0), so the card's
+       `font-size: clamp(14px, 2.2vw, 20px)` / `line-height: 1.6` won and the
+       confirmation rendered at 20px on two rows. Same trap the subscribe and
+       filter panels document. */
+    .calendar-archive-refresh .calendar-archive-refresh__status {
         /* Empty until a run finishes, so collapse rather than reserving space. */
         margin: 0;
-        /* Smaller than the 0.75rem it started at: this is a confirmation line
-           under a small button, and at 12px it dominated the header controls. */
         font-size: 0.6875rem;
-        line-height: 1.25;
-        max-width: 18rem;
-        /* Secondary information, not a label -- keeps it quiet next to the
-           button without dropping below the contrast needed to read it. */
-        opacity: 0.85;
+        line-height: 1.4;
+        /* Secondary information, not a label -- quiet next to the button but
+           still readable against the card surface. */
+        color: var(--color-hovercolor);
     }
 
-    .calendar-archive-refresh__status:empty {
+    .calendar-archive-refresh .calendar-archive-refresh__status--error {
+        /* Deliberately NOT `--color-cancelled`: Impact Orange measures 4.19:1
+           on the light card and 2.90:1 on the dark one, and this line is 11px,
+           so it needs the full 4.5:1. These are shaded/tinted one step each to
+           clear it (4.66:1 light, 4.66:1 dark) -- re-measure if the card
+           surface tokens change. */
+        color: #be4a00;
+    }
+
+    .dark .calendar-archive-refresh .calendar-archive-refresh__status--error {
+        color: #ee7a20;
+    }
+
+    .calendar-archive-refresh .calendar-archive-refresh__status:empty {
         display: none;
     }
 

@@ -580,13 +580,31 @@ describe("idempotency without a working read", () => {
             },
         });
         const { calls } = await call("/events", { kv, messages: [] });
-        // live-1's message is NOT in the read, so it is UNVERIFIED and gets
-        // repaired: deleted, then re-posted in the current format. That is two
-        // posts (live-1 and the officer event), which is correct -- a recorded
-        // id alone no longer counts as archived, because a message can exist and
-        // still hold no readable record.
-        expect(calls.filter((c) => c.method === "POST")).toHaveLength(2);
-        expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+        // The read returned NOTHING, which means "cannot read this channel", not
+        // "every message is unreadable". Nothing is repaired on that basis --
+        // otherwise every reconcile would delete and re-post the archive, an
+        // infinite churn loop. Only the officer event is posted.
+        expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+        expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+
+    it("repairs a specific unreadable message when the read DEMONSTRABLY works", async () => {
+        // One parseable message proves the read works, so a known id missing from
+        // it really is an unreadable message and is safe to repair.
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": {
+                fetchedAt: 0,
+                events: [record],
+                messageIds: { "live-1": "m-unreadable" },
+                messageIdsChannelId: ARCHIVE_CHANNEL,
+            },
+        });
+        const working = [archiveMessage("m-other", "officer-1", "Officer Meeting", OFFICER_VOICE)];
+        const { calls } = await call("/events", { kv, messages: working });
+        const deletes = calls.filter((c) => c.method === "DELETE");
+        expect(deletes).toHaveLength(1);
+        expect(deletes[0]?.url).toContain("m-unreadable");
     });
 
     it("still posts an event with no recorded message id", async () => {
@@ -678,8 +696,9 @@ describe("a recreated channel must be rebuilt, not skipped", () => {
             },
         });
         const { calls } = await call("/events", { kv, messages: [] });
-        // Recorded for the right channel, but absent from the read, so it is
-        // unverified and repaired rather than silently trusted.
-        expect(calls.filter((c) => c.method === "POST")).toHaveLength(2);
+        // An empty read cannot prove absence, so the recorded id is trusted and
+        // only the officer event is posted. No repair storm.
+        expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+        expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
     });
 });
