@@ -81,7 +81,7 @@ export default function ArchiveRefresh() {
         <div className="calendar-archive-refresh">
             <button
                 type="button"
-                className="btn btn--sm gap-1.5"
+                className="btn btn--sm shrink-0 gap-1.5 whitespace-nowrap"
                 onClick={run}
                 disabled={busy}
                 aria-busy={busy}

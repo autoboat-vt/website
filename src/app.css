@@ -2623,13 +2623,12 @@
         opacity: 0.4;
     }
 
-    /* Row, not a column: `.calendar-header__controls` centers each child
-       vertically, so a control that is taller than its siblings (button plus a
-       line underneath) pushes its BUTTON above the rest of the row and the
-       whole header looks misaligned. Side by side, this control's height is
-       the button's height and the status line reads as a caption beside it.
-       It stays in the flow (not absolutely positioned like the filter and
-       subscribe panels) so a long message can never overlap the month grid. */
+    /* The archive refresh sits BESIDE the other header controls, in the flow
+       rather than absolutely positioned like the filter/subscribe panels, so a
+       long message can never overlap the month grid. It is a ROW on purpose:
+       `.calendar-header__controls` centers its children vertically, so if the
+       status sat under the button this control would be the tallest child and
+       its button would ride up above its neighbors. */
     .calendar-archive-refresh {
         /* Containing block for the empty status line, which is visually hidden
            rather than `display: none` (see below) and must not escape to
@@ -2638,9 +2637,6 @@
         display: inline-flex;
         align-items: center;
         gap: 0.5rem;
-        /* Cap so a run that reports several counts cannot stretch the header
-           row; the message wraps within this instead. */
-        max-width: 20rem;
     }
 
     /* WARNING: Nested under the wrapper on purpose. `.card p` is (0,1,1) and
@@ -2650,8 +2646,9 @@
        Same trap the subscribe and filter panels document. */
     .calendar-archive-refresh .calendar-archive-refresh__status {
         margin: 0;
-        /* Two short lines at most: this is a receipt for a one-click action,
-           not prose. */
+        /* The receipt for a one-click action, not prose: never wide enough to
+           push the rest of the controls row around, and it wraps to two lines
+           at most in the space the header can spare. */
         max-width: 12rem;
         font-size: 0.6875rem;
         line-height: 1.35;
