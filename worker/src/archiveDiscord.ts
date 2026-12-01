@@ -158,21 +158,61 @@ export async function readArchiveChannel(
     return { ok: true, messages: collected, archived: parseArchiveChannelWithDuplicates(collected) };
 }
 
+/**
+ * Minimum gap between message CREATES, in ms.
+ *
+ * WARNING: Discord's per-channel create bucket is about 5 messages per 5 seconds.
+ * Relying on 429 + retry alone converges, but slowly and noisily: a 19-event
+ * seed would collect a dozen throttles and hold the request open for a minute.
+ * Pacing the creates stays under the bucket so the common case needs no retries
+ * at all. Retries remain as the safety net for a genuinely busy channel.
+ *
+ * 1100ms is a little over one fifth of a 5s window, which keeps a sustained
+ * seed comfortably inside the limit without being needlessly slow.
+ */
+export let CREATE_PACE_MS = 1_100;
+
+/** When the last create finished, so the next one can keep its distance. */
+let lastCreateAt = 0;
+
+/**
+ * TEST HOOK: set the create pace and clear the timer.
+ *
+ * WARNING: Exported only so unit tests do not sleep through the real 1.1s gap (and
+ * so a timing test cannot leak a stale `lastCreateAt` into the next one, which
+ * made an orphaned retry loop call the NEXT test's fetch mock). Production code
+ * must never call this.
+ */
+export function __setCreatePaceForTests(ms: number): void {
+    CREATE_PACE_MS = ms;
+    lastCreateAt = 0;
+}
+
+/** Wait out the remainder of the create gap. */
+async function paceCreate(): Promise<void> {
+    const elapsed = Date.now() - lastCreateAt;
+    if (lastCreateAt > 0 && elapsed < CREATE_PACE_MS) {
+        await sleep(CREATE_PACE_MS - elapsed);
+    }
+    lastCreateAt = Date.now();
+}
+
 /** Post one archive message. Returns the new message id. */
 export async function postArchiveMessage(
     token: string,
     channelId: string,
     payload: ArchiveMessagePayload,
 ): Promise<{ ok: true; messageId: string } | { ok: false; detail: string }> {
-    const result = await withRetry(() =>
-        discordRequest(
+    const result = await withRetry(async () => {
+        await paceCreate();
+        return discordRequest(
             token,
             "POST",
             `/channels/${channelId}/messages`,
             payload,
             "Archived by the AutoBoat website",
-        ),
-    );
+        );
+    });
     if (!result.ok) return { ok: false, detail: `${result.detail} posting to archive channel ${channelId}` };
     const messageId = (result.data as { id?: unknown } | null)?.id;
     if (typeof messageId !== "string") {

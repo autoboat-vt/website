@@ -223,6 +223,11 @@ describe("parseSeedFlag", () => {
 
 describe("rate limit handling (archiveDiscord)", () => {
     const realFetch = global.fetch;
+    beforeEach(async () => {
+        // No real pacing and no leaked timer between cases.
+        const { __setCreatePaceForTests } = await import("../../../worker/src/archiveDiscord");
+        __setCreatePaceForTests(0);
+    });
     afterEach(() => {
         global.fetch = realFetch;
         jest.useRealTimers();
