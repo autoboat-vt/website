@@ -27,6 +27,8 @@ export const GUILD_SCHEDULED_EVENT_DELETE = 102;
 interface AuditLogEntry {
     action_type?: unknown;
     target_id?: unknown;
+    /** The entry's own snowflake, used as the pagination cursor. */
+    id?: unknown;
 }
 
 /** The subset of Discord's audit-log response this module reads. */
@@ -49,17 +51,93 @@ interface AuditLogResponse {
  * keep a deleted event on the calendar. Match ids, not shapes.
  */
 export function parseDeletedEventIds(payload: unknown): Set<string> {
-    const entries = (payload as AuditLogResponse | null | undefined)?.audit_log_entries;
-    if (!Array.isArray(entries)) return new Set<string>();
+    return new Set(parseDeletedEventEntries(payload).map((entry) => entry.id));
+}
 
-    const ids = new Set<string>();
+/** Per-entry id and snowflake, which is what makes a paging cursor possible. */
+export interface DeletedEventEntry {
+    id: string;
+    /**
+     * The audit entry's own snowflake, or null when it is missing or malformed.
+     *
+     * WARNING: Discord's audit-log entries normally carry `id`. A payload without
+     * one is still parsed for its deleted ids -- losing them would keep real
+     * deletions on the calendar -- but it cannot move a paging cursor, so the
+     * caller must stop paging rather than loop on the same page forever.
+     */
+    snowflake: string | null;
+}
+
+/**
+ * Every deletion entry in a page, with the snowflakes needed to page backwards.
+ *
+ * Discord's audit-log pagination is `before=<entry id>`. Entries come back
+ * newest-first, so each page is one step further into the past. The reconciler
+ * walks back from the newest entry to a recorded watermark, so a deletion that
+ * happened during a busy week cannot be pushed off a single page of 100.
+ */
+export function parseDeletedEventEntries(payload: unknown): DeletedEventEntry[] {
+    const entries = (payload as AuditLogResponse | null | undefined)?.audit_log_entries;
+    if (!Array.isArray(entries)) return [];
+
+    const parsed: DeletedEventEntry[] = [];
     for (const raw of entries) {
         if (typeof raw !== "object" || raw === null) continue;
         const entry = raw as AuditLogEntry;
         if (typeof entry.action_type !== "number" || entry.action_type !== GUILD_SCHEDULED_EVENT_DELETE) continue;
         if (typeof entry.target_id === "string" && entry.target_id) {
-            ids.add(entry.target_id);
+            parsed.push({
+                id: entry.target_id,
+                snowflake: typeof entry.id === "string" && /^\d{15,20}$/.test(entry.id) ? entry.id : null,
+            });
         }
     }
-    return ids;
+    return parsed;
+}
+
+/**
+ * Whether a page of deletions reaches back far enough to stop paging.
+ *
+ * The watermark is the snowflake of the newest entry seen on the previous run.
+ * Discord snowflakes are chronological, so comparing them as numbers orders
+ * audit entries exactly as Discord does. A page whose OLDEST entry is still newer
+ * than the watermark has not reached known ground yet, so another page is needed.
+ *
+ * Returns true when paging should stop: which is also the case when any snowflake
+ * is missing, because the alternative is looping on the same page.
+ */
+export function pageReachedWatermark(snowflakes: (string | null)[], watermark: string | null): boolean {
+    if (watermark === null) return false;
+    const known = Number(watermark);
+    if (!Number.isFinite(known)) return true;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (const snowflake of snowflakes) {
+        if (snowflake === null) return true;
+        const value = Number(snowflake);
+        if (!Number.isFinite(value)) return true;
+        if (value < oldest) oldest = value;
+    }
+    if (!Number.isFinite(oldest)) return true;
+    return oldest <= known;
+}
+
+/**
+ * The newest snowflake in a page, which becomes the next run's watermark.
+ *
+ * Returns the previous watermark when the page has no usable snowflakes, so a
+ * malformed response cannot move the cursor backwards and re-read old pages.
+ */
+export function newestSnowflake(snowflakes: (string | null)[], previous: string | null): string | null {
+    let newest: number | null = null;
+    let asString: string | null = null;
+    for (const snowflake of snowflakes) {
+        if (snowflake === null) continue;
+        const value = Number(snowflake);
+        if (!Number.isFinite(value)) continue;
+        if (newest === null || value > newest) {
+            newest = value;
+            asString = snowflake;
+        }
+    }
+    return asString ?? previous;
 }

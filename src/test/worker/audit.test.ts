@@ -9,7 +9,13 @@
  * other Worker suites import their modules.
  */
 
-import { GUILD_SCHEDULED_EVENT_DELETE, parseDeletedEventIds } from "../../../worker/src/audit";
+import {
+    GUILD_SCHEDULED_EVENT_DELETE,
+    newestSnowflake,
+    pageReachedWatermark,
+    parseDeletedEventEntries,
+    parseDeletedEventIds,
+} from "../../../worker/src/audit";
 
 /** One audit-log entry of the given action type. */
 function entry(action_type: number, target_id: unknown) {
@@ -93,5 +99,65 @@ describe("parseDeletedEventIds", () => {
         };
 
         expect([...parseDeletedEventIds(payload)]).toEqual(["real-1"]);
+    });
+});
+
+describe("audit pagination", () => {
+    /** A deletion entry carrying its own snowflake, which is the page cursor. */
+    function paged(action_type: number, target_id: string, snowflake: string) {
+        return { id: snowflake, action_type, target_id };
+    }
+
+    it("exposes each deletion's snowflake alongside its target id", () => {
+        const entries = parseDeletedEventEntries({
+            audit_log_entries: [paged(GUILD_SCHEDULED_EVENT_DELETE, "event-1", "900000000000000001")],
+        });
+        expect(entries).toEqual([{ id: "event-1", snowflake: "900000000000000001" }]);
+    });
+
+    it("reports a null snowflake rather than inventing one", () => {
+        // A malformed id cannot move a cursor, and the caller must stop paging
+        // rather than loop on the same page forever.
+        const entries = parseDeletedEventEntries({
+            audit_log_entries: [{ id: "not-a-snowflake", action_type: 102, target_id: "event-1" }],
+        });
+        expect(entries).toEqual([{ id: "event-1", snowflake: null }]);
+    });
+
+    it("pages back until the oldest entry on the page is no newer than the watermark", () => {
+        // Watermark 950 means everything down to 950 was already consumed.
+        // A page whose OLDEST entry is 005 has reached (and passed) known ground.
+        expect(pageReachedWatermark(["900000000000000010", "900000000000000005"], "900000000000000950")).toBe(true);
+        // A page still entirely newer than the watermark has not reached it yet,
+        // so another page is needed.
+        expect(pageReachedWatermark(["900000000000000990", "900000000000000970"], "900000000000000950")).toBe(false);
+    });
+
+    it("stops paging when there is no watermark to compare against", () => {
+        // The first run adopts a watermark from what it reads, so it must not
+        // claim to have reached a point it has never seen.
+        expect(pageReachedWatermark(["900000000000000005"], null)).toBe(false);
+    });
+
+    it("stops paging when a snowflake is missing, rather than looping", () => {
+        expect(pageReachedWatermark([null], "900000000000000950")).toBe(true);
+    });
+
+    it("takes the newest snowflake on a page as the next watermark", () => {
+        expect(newestSnowflake(["900000000000000005", "900000000000000900"], null)).toBe("900000000000000900");
+    });
+
+    it("keeps the previous watermark when a page has no usable snowflakes", () => {
+        // A malformed response must not move the cursor backwards and re-read
+        // pages that were already consumed.
+        expect(newestSnowflake([null, null], "900000000000000900")).toBe("900000000000000900");
+    });
+
+    it("prefers the newest snowflake over the previous watermark", () => {
+        expect(newestSnowflake(["900000000000000999"], "900000000000000100")).toBe("900000000000000999");
+    });
+
+    it("keeps the previous watermark when the page is older than it", () => {
+        expect(newestSnowflake(["900000000000000001"], "900000000000000900")).toBe("900000000000000001");
     });
 });

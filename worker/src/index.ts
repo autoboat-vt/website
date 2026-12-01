@@ -98,6 +98,15 @@
  */
 
 import { type EventsCacheEntry, isFresh, KEEP_FOREVER_MS, mergeArchive, parseCacheEntry } from "./archive";
+import { ARCHIVE_SEEDED_KEY, parseSeedFlag } from "./archiveChannel";
+import { readArchiveChannel } from "./archiveDiscord";
+import {
+    type ArchiveStatus,
+    applyArchiveDiff,
+    archiveHealth,
+    type ReconcileResult,
+    reconcileArchiveChannel,
+} from "./archiveSync";
 import {
     type Audience,
     audienceConfigFromEnv,
@@ -106,7 +115,7 @@ import {
     listCategories,
     listChannels,
 } from "./audience";
-import { GUILD_SCHEDULED_EVENT_DELETE, parseDeletedEventIds } from "./audit";
+import { GUILD_SCHEDULED_EVENT_DELETE, newestSnowflake, pageReachedWatermark, parseDeletedEventEntries } from "./audit";
 import { validateCreateEvent } from "./eventCreate";
 import { type CalendarEvent, type DiscordGuildScheduledEvent, normalizeEvents, publicEvents } from "./events";
 import { driveTileKey, hiddenEntries, renderableEntries } from "./gallery";
@@ -187,6 +196,22 @@ interface Env {
      * from a subteam one.
      */
     OFFICERS_CHANNEL_ID?: string;
+    /**
+     * Officer-only TEXT channel that holds the durable event archive.
+     *
+     * When set, the channel is the AUTHORITY for the event history and KV becomes
+     * a cache in front of it (see archiveChannel.ts and archiveSync.ts). Unset or
+     * blank means the feature is off and KV is the sole store, exactly as before.
+     *
+     * NOT a secret -- a channel id is not a capability, and the channel's own
+     * permission overwrites are what keep it officer-only.
+     *
+     * WARNING: This channel holds BOTH public and officer events, which is safe only
+     * because the channel itself is officer-only. Do not point this at a channel
+     * @everyone can read: officer events are archived here alongside the public
+     * ones.
+     */
+    ARCHIVE_CHANNEL_ID?: string;
     EVENTS_KV: KVNamespace;
     /**
      * Discord application OAuth2 client id. Public (it appears in the
@@ -297,6 +322,21 @@ interface Env {
  * retention note above `loadEvents`.
  */
 const EVENTS_KV_KEY = "events:v2";
+
+/**
+ * KV key holding the archive channel's reconcile status.
+ *
+ * Written once per reconcile, alongside nothing else. It carries the last
+ * reconcile timestamp, any error, and the audit-log pagination watermark, so the
+ * health route can report the archive's state without touching Discord.
+ *
+ * WARNING: This is a SECOND key, and the write budget note above says not to add
+ * one. That note is about the READ path: a per-miss second write would double
+ * 480 writes/day. This key is written only by the cron (every 15 minutes) and by
+ * operator actions, so it adds ~96 writes/day to a budget of 1,000 and is not on
+ * the miss path at all.
+ */
+const ARCHIVE_STATUS_KV_KEY = "archive:status:v1";
 const WORKER_USER_AGENT = "autoboat-website-worker/1.0";
 const DISCORD_API_BASE = "https://discord.com/api/v10";
 const DISCORD_UPSTREAM_TIMEOUT_MS = 5_000;
@@ -304,6 +344,17 @@ const DISCORD_UPSTREAM_TIMEOUT_MS = 5_000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 /** KV's maximum `expirationTtl`, in seconds (Cloudflare caps this at 1 year). */
 const KV_MAX_TTL_SECONDS = 31_536_000;
+
+/** Audit-log pagination limits. 100 is Discord's maximum page size. */
+const AUDIT_PAGE_SIZE = 100;
+/**
+ * Stop after this many audit pages in one reconcile.
+ *
+ * A guard against an unbounded walk if Discord ever keeps returning entries past
+ * the watermark. At 100 per page this is 1,000 deletions per run, far beyond what
+ * this team produces.
+ */
+const AUDIT_MAX_PAGES = 10;
 
 /** Default display name for the .ics feed when CALENDAR_NAME is unset. */
 const DEFAULT_CALENDAR_NAME = "AutoBoat Calendar";
@@ -452,19 +503,46 @@ async function fetchDiscordEvents(env: Env): Promise<DiscordGuildScheduledEvent[
  * lingers as history, which is the archive's default. Failing the whole response
  * because an enhancement's source was unavailable would blank the calendar.
  *
- * `action_type` is filtered server-side, so this asks for the smallest useful
- * page. `limit=100` is Discord's maximum; a busy 45-day window could hold more
- * deletions than that, but a missed deletion merely falls back to the archive's
- * keep-everything default, and 45 days of >100 event deletions is not a real
- * case for this team.
+ * `action_type` is filtered server-side, so every page is deletions only. Paging
+ * walks BACKWARDS from the newest entry to `watermark` (the newest entry the
+ * previous run consumed), so a deletion cannot be pushed off a single page of
+ * 100 by a busy week of unrelated audit traffic. With no watermark the first run
+ * reads at most `AUDIT_MAX_PAGES` pages and adopts the newest entry it saw.
+ *
+ * WARNING: The audit log is TIME-BOUNDED on Discord's side -- entries expire. A
+ * deletion whose entry is gone cannot be detected at all, so the guarantee is
+ * "honored while its audit entry is still readable", not "forever". That is
+ * documented rather than worked around: with tombstones rejected there is no
+ * fallback signal.
  */
-async function fetchDeletedEventIds(env: Env): Promise<Set<string> | null> {
+async function fetchDeletedEventIds(
+    env: Env,
+    watermark: string | null,
+): Promise<{ ids: Set<string>; watermark: string | null } | null> {
+    const ids = new Set<string>();
+    let cursor: string | null = null;
+    let nextWatermark: string | null = watermark;
+
     try {
-        const data = await discordGet(
-            env,
-            `/guilds/${env.DISCORD_GUILD_ID}/audit-logs?action_type=${GUILD_SCHEDULED_EVENT_DELETE}&limit=100`,
-        );
-        return parseDeletedEventIds(data);
+        for (let page = 0; page < AUDIT_MAX_PAGES; page++) {
+            const query =
+                `/guilds/${env.DISCORD_GUILD_ID}/audit-logs` +
+                `?action_type=${GUILD_SCHEDULED_EVENT_DELETE}&limit=${AUDIT_PAGE_SIZE}` +
+                (cursor === null ? "" : `&before=${cursor}`);
+            const data = await discordGet(env, query);
+            const entries = parseDeletedEventEntries(data);
+            for (const entry of entries) ids.add(entry.id);
+
+            const snowflakes = entries.map((entry) => entry.snowflake);
+            nextWatermark = newestSnowflake(snowflakes, nextWatermark);
+            if (pageReachedWatermark(snowflakes, watermark)) break;
+
+            // Newest-first: step past the OLDEST entry on this page.
+            const oldest = snowflakes.filter((s): s is string => s !== null).sort((a, b) => Number(a) - Number(b))[0];
+            if (oldest === undefined || oldest === cursor) break;
+            cursor = oldest;
+        }
+        return { ids, watermark: nextWatermark };
     } catch {
         // Deliberately swallowed: see the WARNING above.
         return null;
@@ -595,31 +673,196 @@ async function loadEvents(
     // yields an empty set, which is the archive's keep-everything default, so
     // an event the team deleted survives as history exactly as it did before
     // this signal existed. See fetchDeletedEventIds.
-    const deletedIds = (await fetchDeletedEventIds(env)) ?? new Set<string>();
+    const deletedIds = (await fetchDeletedEventIds(env, null))?.ids ?? new Set<string>();
+
+    // WARNING: With the archive channel seeded the CHANNEL is the authority, not KV.
+    // The cache is then rebuilt from the channel rather than from itself, which
+    // is the whole point of the change: losing KV costs one channel read instead
+    // of the entire history. Until the seeded flag is set the channel is inert
+    // and this branch is skipped, so an unseeded or misconfigured channel can
+    // never present an empty history as fact.
+    // WARNING: `configured` is part of the gate, not just the cache write. While the
+    // officer channel is unconfigured every event normalizes as `public`, so a
+    // channel write here would permanently mislabel officer events in the
+    // authoritative copy. Reading is harmless; writing is not.
+    const archiveId = env.ARCHIVE_CHANNEL_ID?.trim();
+    const seeded = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
+    if (archiveId && seeded && configured) {
+        try {
+            const reconciled = await reconcileArchiveChannel({
+                token: env.DISCORD_BOT_TOKEN,
+                channelId: archiveId,
+                cached: entry?.events ?? [],
+                live: fresh,
+                now,
+                retentionMs: parseRetentionMs(env),
+                deletedIds,
+            });
+            if (reconciled.ok) {
+                if (configured) writeEventsCache(env, ctx, now, reconciled.events, retentionMs, ttlSeconds);
+                return { events: reconciled.events, cache: "MISS" };
+            }
+            // A failed channel read is NOT an empty archive. Fall through to the
+            // cache-only merge below and leave the channel untouched -- the
+            // existing behavior is the correct degraded mode.
+            console.warn(`archive channel unreadable, serving cache: ${reconciled.detail}`);
+            if (configured) writeEventsCache(env, ctx, now, reconciled.events, retentionMs, ttlSeconds);
+            return { events: reconciled.events, cache: "MISS" };
+        } catch (err) {
+            // Same reasoning: never let an archive problem blank the calendar.
+            console.warn(`archive reconcile failed, serving cache: ${err instanceof Error ? err.message : "unknown"}`);
+        }
+    }
+
     // Merge over whatever was stored. An unreadable/unrecognised value is
     // treated as an empty archive rather than as a reason to fail -- a cold
     // start costs history, which a cache-shape change should not compound.
     const events = mergeArchive(entry?.events ?? [], fresh, now, retentionMs, deletedIds);
 
-    // Fire-and-forget KV write -- do not block the response on it. Exactly ONE
-    // write, always this key.
-    if (configured) {
-        const next: EventsCacheEntry = { fetchedAt: now.getTime(), events };
-        // WARNING: The key must NOT expire while the archive is unbounded, or the
-        // whole history (and the point of retention) disappears silently when
-        // the TTL lapses -- the next request would see no stored events and
-        // only archive what Discord still reports. So `expirationTtl` is
-        // omitted entirely at KEEP_FOREVER_MS, which is KV's "no expiry". It is
-        // only set when an explicit window was configured, where it is floored
-        // at 2x the cache TTL (never below freshness) and capped at KV's max.
-        const options = Number.isFinite(retentionMs)
-            ? {
-                  expirationTtl: Math.min(KV_MAX_TTL_SECONDS, Math.max(ttlSeconds * 2, Math.ceil(retentionMs / 1000))),
-              }
-            : undefined;
-        ctx.waitUntil(env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(next), options));
-    }
+    if (configured) writeEventsCache(env, ctx, now, events, retentionMs, ttlSeconds);
     return { events, cache: "MISS" };
+}
+
+/**
+ * Write the events cache. Fire-and-forget, exactly one write, always this key.
+ *
+ * Extracted so the channel-authority path and the legacy path cannot drift
+ * apart: the retention/expiry rules below are identical for both.
+ */
+function writeEventsCache(
+    env: Env,
+    ctx: ExecutionContext,
+    now: Date,
+    events: CalendarEvent[],
+    retentionMs: number,
+    ttlSeconds: number,
+): void {
+    const next: EventsCacheEntry = { fetchedAt: now.getTime(), events };
+    // WARNING: The key must NOT expire while the archive is unbounded, or the
+    // whole history (and the point of retention) disappears silently when
+    // the TTL lapses -- the next request would see no stored events and
+    // only archive what Discord still reports. So `expirationTtl` is
+    // omitted entirely at KEEP_FOREVER_MS, which is KV's "no expiry". It is
+    // only set when an explicit window was configured, where it is floored
+    // at 2x the cache TTL (never below freshness) and capped at KV's max.
+    const options = Number.isFinite(retentionMs)
+        ? {
+              expirationTtl: Math.min(KV_MAX_TTL_SECONDS, Math.max(ttlSeconds * 2, Math.ceil(retentionMs / 1000))),
+          }
+        : undefined;
+    ctx.waitUntil(env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(next), options));
+}
+
+/**
+ * Read the archive's recorded state between runs.
+ *
+ * A missing or unreadable value reads as "never run", which is the safe default:
+ * no watermark means the next reconcile pages from the newest entry, and no
+ * timestamp means the health route reports the archive as uninitialized rather
+ * than claiming a successful run.
+ */
+async function loadArchiveStatus(env: Env): Promise<ArchiveStatus> {
+    const raw = await env.EVENTS_KV.get(ARCHIVE_STATUS_KV_KEY, { type: "json" });
+    if (typeof raw !== "object" || raw === null) {
+        return { lastReconcile: null, lastError: null, auditWatermark: null };
+    }
+    const value = raw as Record<string, unknown>;
+    return {
+        lastReconcile: typeof value.lastReconcile === "number" ? value.lastReconcile : null,
+        lastError: typeof value.lastError === "string" ? value.lastError : null,
+        auditWatermark: typeof value.auditWatermark === "string" ? value.auditWatermark : null,
+    };
+}
+
+/**
+ * Persist the archive status. One write, only on the cron and operator paths.
+ *
+ * WARNING: Never on the read path. A per-miss status write would double the
+ * 480 writes/day the cache budget allows for; this key is written at most four
+ * times an hour by the cron.
+ */
+async function saveArchiveStatus(env: Env, status: ArchiveStatus): Promise<void> {
+    await env.EVENTS_KV.put(ARCHIVE_STATUS_KV_KEY, JSON.stringify(status));
+}
+
+/** Outcome of a reconcile, for the cron log and the health route. */
+interface ReconcileOutcome {
+    skipped: string | null;
+    result: ReconcileResult | null;
+}
+
+/**
+ * Reconcile the archive channel entirely from `env`.
+ *
+ * This is the cron's entry point and the same routine the seed and manual
+ * triggers use. It enforces all three authority rules before touching the
+ * channel (see archiveSync.ts), then mirrors the result into the cache so the
+ * next read is a hit.
+ *
+ * WARNING: Deliberately no-ops rather than throwing when the feature is off or the
+ * audience config is broken. A cron that throws every 15 minutes for a
+ * configuration choice is noise, and a channel write while unconfigured would
+ * permanently mislabel officer events.
+ */
+async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
+    const channelId = env.ARCHIVE_CHANNEL_ID?.trim();
+    if (!channelId) return { skipped: "ARCHIVE_CHANNEL_ID is not set", result: null };
+
+    const seeded = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
+    if (!seeded) return { skipped: "archive channel has not been seeded", result: null };
+
+    const config = audienceConfigFromEnv(env);
+    if (!audienceIsConfigured(config)) {
+        return { skipped: "no officer channel configured, so events cannot be classified", result: null };
+    }
+
+    const status = await loadArchiveStatus(env);
+    const now = new Date();
+
+    let live: CalendarEvent[];
+    try {
+        const raw = await fetchDiscordEvents(env);
+        live = normalizeEvents(raw, { audienceConfig: config });
+    } catch (err) {
+        const detail = err instanceof Error ? err.message : "unknown error";
+        await saveArchiveStatus(env, { ...status, lastError: `discord events unavailable: ${detail}` });
+        return { skipped: `discord events unavailable: ${detail}`, result: null };
+    }
+
+    const deleted = await fetchDeletedEventIds(env, status.auditWatermark);
+    const deletedIds = deleted?.ids ?? new Set<string>();
+    const retentionMs = parseRetentionMs(env);
+
+    const cached = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
+
+    const reconciled = await reconcileArchiveChannel({
+        token: env.DISCORD_BOT_TOKEN,
+        channelId,
+        cached: cached?.events ?? [],
+        live,
+        now,
+        retentionMs,
+        deletedIds,
+    });
+
+    if (!reconciled.ok) {
+        await saveArchiveStatus(env, { ...status, lastError: reconciled.detail });
+        // Still refresh the cache from the degraded merge so the calendar keeps
+        // moving while the channel is unreachable.
+        await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events: reconciled.events }));
+        return { skipped: reconciled.detail, result: null };
+    }
+
+    await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events: reconciled.events }));
+    await saveArchiveStatus(env, {
+        lastReconcile: now.getTime(),
+        lastError: reconciled.result.warnings.length > 0 ? (reconciled.result.warnings[0] ?? null) : null,
+        // Only advance the watermark on a SUCCESSFUL audit read. Otherwise a
+        // transient 403 would skip past deletions that were never observed.
+        auditWatermark: deleted?.watermark ?? status.auditWatermark,
+    });
+
+    return { skipped: null, result: reconciled.result };
 }
 
 /**
@@ -865,6 +1108,202 @@ async function handleGetAudiences(env: Env): Promise<Response> {
         { status: 200, headers: { "Cache-Control": "no-store" } },
         env,
     );
+}
+
+/**
+ * `GET /archive/health` -- is the archive channel set up and working?
+ *
+ * Exists because every failure mode of this feature is silent by design: an
+ * unseeded channel, a channel the bot cannot read, and a wrong channel id all
+ * degrade to "the cache still works", which looks exactly like success. This is
+ * the one place that distinction is visible, so the setup can be verified with a
+ * single curl instead of waiting for history to go missing.
+ *
+ * Public and read-only: counts and flags only, no event data and no channel
+ * names. The channel id is already public configuration.
+ */
+async function handleArchiveHealth(env: Env): Promise<Response> {
+    const channelId = env.ARCHIVE_CHANNEL_ID?.trim();
+    const seeded = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
+    const entry = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
+    const status = await loadArchiveStatus(env);
+    const audienceConfigured = audienceIsConfigured(audienceConfigFromEnv(env));
+
+    const health = archiveHealth({
+        channelId: env.ARCHIVE_CHANNEL_ID,
+        seeded,
+        audienceConfigured,
+        entry,
+        status,
+    });
+
+    // The remedy travels with the symptom rather than living in a doc nobody
+    // re-reads, the same pattern /audiences uses.
+    const warnings: string[] = [];
+    if (!channelId) {
+        warnings.push("ARCHIVE_CHANNEL_ID is not set, so KV is the only store and history can be lost on a bad write.");
+    } else if (!seeded) {
+        warnings.push(
+            "The archive channel has not been seeded, so it is inert. POST /manage/archive/seed with an " +
+                "officer session to move the current history into it.",
+        );
+    }
+    if (channelId && !audienceConfigured) {
+        warnings.push(
+            "No officer channel is configured, so events cannot be classified and the archive will not be written.",
+        );
+    }
+
+    return jsonResponse({ ...health, warnings }, { status: 200, headers: { "Cache-Control": "no-store" } }, env);
+}
+
+/**
+ * `POST /manage/archive/seed` -- move the cache's history into the archive channel.
+ *
+ * WARNING: This is the one operation that can destroy history if it is wrong, and
+ * it is deliberately NOT verified against the cache. The cache may itself be
+ * stale, so "the channel now matches KV" proves nothing; the target set is
+ * computed independently from KV + Discord's live list + the audit log, and the
+ * channel is compared against THAT. See the design doc.
+ *
+ * Idempotent and resumable: it posts only the ids missing from the channel, so a
+ * run that dies halfway is repaired by running it again. It never deletes and
+ * never truncates a record. The seeded flag is written ONLY when the read-back
+ * matches exactly, which is what makes the channel safe to treat as authoritative
+ * from then on.
+ */
+async function handleArchiveSeed(env: Env, request: Request): Promise<Response> {
+    const auth = await verifySession(env.SESSION_SECRET, bearerToken(request.headers.get("Authorization")));
+    if (!auth.ok) return managementError(env, 401, auth.reason);
+    if (!auth.payload.canCreateEvents) {
+        return managementError(env, 403, "Only officers can seed the event archive.");
+    }
+
+    const channelId = env.ARCHIVE_CHANNEL_ID?.trim();
+    if (!channelId) {
+        return managementError(
+            env,
+            400,
+            "ARCHIVE_CHANNEL_ID is not set. Create the officer-only channel and set the var before seeding.",
+        );
+    }
+
+    const config = audienceConfigFromEnv(env);
+    if (!audienceIsConfigured(config)) {
+        return managementError(
+            env,
+            409,
+            "No officer channel is configured, so events cannot be classified. Seeding now would write every " +
+                "officer event as public into the authoritative archive.",
+        );
+    }
+
+    const now = new Date();
+    const status = await loadArchiveStatus(env);
+
+    // 1. Compute the target set INDEPENDENTLY of the channel.
+    let live: CalendarEvent[];
+    try {
+        live = normalizeEvents(await fetchDiscordEvents(env), { audienceConfig: config });
+    } catch {
+        return managementError(env, 502, "Could not read Discord's event list, so there is nothing safe to seed from.");
+    }
+    const deleted = await fetchDeletedEventIds(env, status.auditWatermark);
+    const cached = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
+    const desired = mergeArchive(
+        cached?.events ?? [],
+        live,
+        now,
+        parseRetentionMs(env),
+        deleted?.ids ?? new Set<string>(),
+    );
+
+    // 2. Post whatever is missing, then 3. read back and compare exactly.
+    const read = await readArchiveChannel(env.DISCORD_BOT_TOKEN, channelId);
+    if (!read.ok) {
+        return managementError(env, 502, `Could not read the archive channel: ${read.detail}`);
+    }
+    // WARNING: allowDeletes: false. The seed only ADDS. An event the archive should
+    // keep can legitimately be missing from `desired` here (a failed lookup, a
+    // stale cache being reconstructed), and deleting it would destroy history on
+    // the one operation meant to preserve it. Deletion is the steady-state
+    // reconcile's job, where `desired` is computed from the channel itself.
+    const seeded = await applyArchiveDiff(env.DISCORD_BOT_TOKEN, channelId, desired, read.archived, {
+        allowDeletes: false,
+    });
+
+    const verify = await readArchiveChannel(env.DISCORD_BOT_TOKEN, channelId);
+    if (!verify.ok) {
+        return managementError(env, 502, `Seeded, but the verification read failed: ${verify.detail}`);
+    }
+    const present = new Set(verify.archived.map((entry) => entry.event.id));
+    const missing = desired.filter((event) => !present.has(event.id)).map((event) => event.id);
+
+    if (missing.length > 0 || seeded.tooLarge.length > 0) {
+        // Do NOT set the flag: an incomplete channel must stay inert rather than
+        // become the authority missing events.
+        await saveArchiveStatus(env, {
+            ...status,
+            lastError: `seed incomplete: ${missing.length} missing, ${seeded.tooLarge.length} too large`,
+        });
+        return managementJson(
+            {
+                seeded: false,
+                posted: seeded.posted,
+                edited: seeded.edited,
+                unchanged: seeded.unchanged,
+                missing,
+                tooLarge: seeded.tooLarge,
+                warnings: seeded.warnings,
+                remedy: "Re-run the seed: it posts only what is missing, so a partial run is repaired by running it again.",
+            },
+            { status: 409 },
+            env,
+        );
+    }
+
+    await env.EVENTS_KV.put(ARCHIVE_SEEDED_KEY, "1");
+    await saveArchiveStatus(env, {
+        lastReconcile: now.getTime(),
+        lastError: seeded.warnings[0] ?? null,
+        auditWatermark: deleted?.watermark ?? status.auditWatermark,
+    });
+    // The cache is now derived from the same set the channel holds.
+    await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events: desired }));
+
+    return managementJson(
+        {
+            seeded: true,
+            events: desired.length,
+            posted: seeded.posted,
+            edited: seeded.edited,
+            unchanged: seeded.unchanged,
+            warnings: seeded.warnings,
+        },
+        { status: 200 },
+        env,
+    );
+}
+
+/**
+ * `POST /manage/archive/reconcile` -- run the cron's reconcile on demand.
+ *
+ * The same routine the cron uses, exposed so an operator can repair the archive
+ * without waiting up to 15 minutes. Officer-session gated because it writes the
+ * authoritative copy.
+ */
+async function handleArchiveReconcile(env: Env, request: Request): Promise<Response> {
+    const auth = await verifySession(env.SESSION_SECRET, bearerToken(request.headers.get("Authorization")));
+    if (!auth.ok) return managementError(env, 401, auth.reason);
+    if (!auth.payload.canCreateEvents) {
+        return managementError(env, 403, "Only officers can reconcile the event archive.");
+    }
+
+    const outcome = await reconcileEventsArchive(env);
+    if (outcome.skipped !== null) {
+        return managementJson({ reconciled: false, reason: outcome.skipped }, { status: 409 }, env);
+    }
+    return managementJson({ reconciled: true, ...outcome.result }, { status: 200 }, env);
 }
 
 function handlePreflight(env: Env): Response {
@@ -2008,6 +2447,9 @@ type RouteEntry =
     | { kind: "gallery-hidden-list"; methods: string[] }
     | { kind: "gallery-hide"; methods: string[] }
     | { kind: "gallery-order"; methods: string[] }
+    | { kind: "archive-health" }
+    | { kind: "archive-seed"; methods: string[] }
+    | { kind: "archive-reconcile"; methods: string[] }
     | { kind: "telemetry-metrics" };
 
 const ROUTES: Record<string, RouteEntry> = {
@@ -2027,6 +2469,13 @@ const ROUTES: Record<string, RouteEntry> = {
     // is token-gated rather than session-gated so CI can seed the mirror with no
     // browser present.
     "/gallery": { kind: "gallery-manifest" },
+    // Event archive diagnostics and operator actions. `/archive/health` is public
+    // and read-only (counts and flags only, no event data) so the setup can be
+    // verified with one curl. Seed and reconcile are officer-session gated: they
+    // write the authoritative copy.
+    "/archive/health": { kind: "archive-health" },
+    "/manage/archive/seed": { kind: "archive-seed", methods: ["POST"] },
+    "/manage/archive/reconcile": { kind: "archive-reconcile", methods: ["POST"] },
     // Telemetry. Public and read-only: the upstream `/metrics` endpoint is
     // already public, and this Worker route exists to reduce its ~72 kB
     // exposition text to the handful of series the dashboard graphs.
@@ -2161,6 +2610,7 @@ export default {
             route.kind !== "audiences" &&
             route.kind !== "gallery-manifest" &&
             route.kind !== "gallery-image" &&
+            route.kind !== "archive-health" &&
             route.kind !== "telemetry-metrics";
 
         if (isManagement) {
@@ -2192,6 +2642,10 @@ export default {
                         : handleGalleryOrderList(env, request);
                 case "gallery-hide":
                     return handleGalleryHide(env, request, fileId ?? "", now);
+                case "archive-seed":
+                    return handleArchiveSeed(env, request);
+                case "archive-reconcile":
+                    return handleArchiveReconcile(env, request);
                 default:
                     return handleCreateEvent(env, ctx, request);
             }
@@ -2209,6 +2663,8 @@ export default {
                 return handleGetIcs(env, ctx, route.audience, parseChannelFilter(url.searchParams));
             case "audiences":
                 return handleGetAudiences(env);
+            case "archive-health":
+                return handleArchiveHealth(env);
             case "gallery-manifest":
                 return handleGetGalleryManifest(env, ctx, now);
             case "gallery-image":
@@ -2221,33 +2677,63 @@ export default {
     },
 
     /**
-     * Cron entry point: keep the gallery mirror in step with the Drive folder.
+     * Cron entry point. Two independent jobs share the trigger:
      *
-     * This is what makes "put a photo in Drive and it appears on the site" true
-     * without anyone deploying. Scheduled in wrangler.jsonc.
+     * 1. Keep the gallery mirror in step with the Drive folder, so "put a photo
+     *    in Drive and it appears on the site" is true without anyone deploying.
+     * 2. Reconcile the event archive channel with Discord, so the durable record
+     *    stays current even when nobody visits the calendar.
+     *
+     * WARNING: The two are independent and MUST NOT gate each other. An earlier
+     * version returned early when Drive was unconfigured, which would have
+     * silently disabled the archive reconcile on a deployment that had not set
+     * up the gallery. Each job is checked and guarded on its own below.
      *
      * WARNING: A cron failure is logged and swallowed. Throwing would surface in the
      * Workers dashboard as an error on every run for what is usually a
-     * transient Google problem, and the next run repairs it -- the manifest keeps
-     * serving throughout.
+     * transient upstream problem, and the next run repairs it -- both the
+     * manifest and the calendar keep serving throughout.
      */
     async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+        // --- Gallery -------------------------------------------------------
         if (missingDriveConfig(env).length > 0) {
             console.warn("gallery sync skipped: Drive is not configured");
-            return;
+        } else {
+            ctx.waitUntil(
+                syncGallery(env)
+                    .then((result) => {
+                        console.log(
+                            `gallery sync: ${result.manifest.entries.length} images, ` +
+                                `${result.mirrored} mirrored, ${result.deleted} deleted, ` +
+                                `${result.manifest.pending.length} pending` +
+                                (result.manifest.warning ? ` (${result.manifest.warning})` : ""),
+                        );
+                    })
+                    .catch((err: unknown) => {
+                        console.error(`gallery sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+                    }),
+            );
         }
+
+        // --- Event archive -------------------------------------------------
         ctx.waitUntil(
-            syncGallery(env)
-                .then((result) => {
+            reconcileEventsArchive(env)
+                .then((outcome) => {
+                    if (outcome.skipped) {
+                        console.log(`event archive: skipped (${outcome.skipped})`);
+                        return;
+                    }
                     console.log(
-                        `gallery sync: ${result.manifest.entries.length} images, ` +
-                            `${result.mirrored} mirrored, ${result.deleted} deleted, ` +
-                            `${result.manifest.pending.length} pending` +
-                            (result.manifest.warning ? ` (${result.manifest.warning})` : ""),
+                        `event archive: ${outcome.result?.posted ?? 0} posted, ` +
+                            `${outcome.result?.edited ?? 0} edited, ` +
+                            `${outcome.result?.deleted ?? 0} deleted, ` +
+                            `${outcome.result?.unchanged ?? 0} unchanged` +
+                            (outcome.result?.tooLarge.length ? `, ${outcome.result.tooLarge.length} too large` : "") +
+                            (outcome.result?.warnings.length ? `, ${outcome.result.warnings.length} warnings` : ""),
                     );
                 })
                 .catch((err: unknown) => {
-                    console.error(`gallery sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+                    console.error(`event archive failed: ${err instanceof Error ? err.message : "unknown error"}`);
                 }),
         );
     },

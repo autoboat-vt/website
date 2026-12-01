@@ -1,0 +1,272 @@
+/**
+ * Reconciling the Discord archive channel with Discord's live event list.
+ *
+ * This is where the archive's authority rules live. The channel is the durable
+ * record; KV is a cache derived from it. Three rules make that safe, and every
+ * one of them is about refusing to write from an incomplete view:
+ *
+ * 1. **Never write the channel from a partial read.** A failed page fails the
+ *    whole read, and a failed read means no channel write at all.
+ * 2. **Never write the channel before it has been seeded.** Until the flag is
+ *    set, the channel is empty while KV holds the history, so treating it as
+ *    authoritative would rebuild the cache to match an empty channel and destroy
+ *    everything. See `shouldTreatChannelAsAuthority`.
+ * 3. **Never write the channel while the audience config is broken.** Every event
+ *    normalizes as `public` when the officer channel is unconfigured, and writing
+ *    that into the authority would permanently mislabel officer events.
+ *
+ * The desired archive is always `mergeArchive(channel, live, now, retention,
+ * deletedIds)`, which is the same function the cache has always used. That is
+ * deliberate: the archive's behavior (keep everything Discord stops reporting,
+ * drop what the audit log says was deleted, mark ended events `completed`) is
+ * unchanged. Only the STORE moved.
+ */
+
+import { type EventsCacheEntry, KEEP_FOREVER_MS, mergeArchive } from "./archive";
+import {
+    type ArchivedEvent,
+    type ArchiveMessagePayload,
+    diffArchive,
+    payloadFits,
+    renderArchiveMessage,
+} from "./archiveChannel";
+import { deleteArchiveMessage, editArchiveMessage, postArchiveMessage, readArchiveChannel } from "./archiveDiscord";
+import type { CalendarEvent } from "./events";
+
+/** What one reconcile did, for the log line and the health route. */
+export interface ReconcileResult {
+    /** Events posted to the channel for the first time. */
+    posted: number;
+    /** Events whose message was rewritten because the record changed. */
+    edited: number;
+    /** Messages removed: deletions, retention prunes, and duplicates. */
+    deleted: number;
+    /** Events already correct, so nothing was written. */
+    unchanged: number;
+    /**
+     * Events that needed a write but whose record would not fit Discord's embed
+     * limit. They are skipped, never truncated.
+     *
+     * NOTE: The seed does not need this to know whether it worked -- it re-reads
+     * the channel and compares ids, so anything that failed to land shows up as
+     * `missing`. This list exists to explain WHY in the response.
+     */
+    tooLarge: string[];
+    /** Non-fatal problems (a message that could not be written, a failed edit). */
+    warnings: string[];
+}
+
+/** An empty result, used when a reconcile is skipped. */
+export function emptyReconcileResult(): ReconcileResult {
+    return { posted: 0, edited: 0, deleted: 0, unchanged: 0, tooLarge: [], warnings: [] };
+}
+
+/**
+ * Whether the channel may be treated as the authority.
+ *
+ * WARNING: Three separate conditions, and each exists because skipping it loses
+ * data. Unseeded means the channel has never held the history. Unconfigured
+ * means classification is broken and every event would be written as public.
+ * A blank channel id means the feature is off.
+ */
+export function shouldTreatChannelAsAuthority(options: {
+    channelId: string | undefined;
+    seeded: boolean;
+    audienceConfigured: boolean;
+}): boolean {
+    const id = options.channelId?.trim();
+    return Boolean(id) && options.seeded && options.audienceConfigured;
+}
+
+/** The archive's recorded state between runs, stored under ARCHIVE_STATUS_KV_KEY. */
+export interface ArchiveStatus {
+    /** Epoch ms of the last finished reconcile, or null if it never ran. */
+    lastReconcile: number | null;
+    /** The last failure, already de-identified, or null. */
+    lastError: string | null;
+    /**
+     * Newest audit-log snowflake already consumed.
+     *
+     * This is the pagination watermark: the next run pages backwards only until
+     * it reaches this entry, so a deletion cannot be pushed off page one by a
+     * busy week of unrelated audit traffic.
+     */
+    auditWatermark: string | null;
+}
+
+/** Build the health report from the values the Worker already holds. */
+export function archiveHealth(options: {
+    channelId: string | undefined;
+    seeded: boolean;
+    audienceConfigured: boolean;
+    entry: EventsCacheEntry | null;
+    status: ArchiveStatus | null;
+}): {
+    configured: boolean;
+    seeded: boolean;
+    channelId: string | null;
+    authoritative: boolean;
+    cachedEvents: number;
+    cachedFetchedAt: number | null;
+    lastReconcile: string | null;
+    lastError: string | null;
+} {
+    const id = options.channelId?.trim() ?? "";
+    return {
+        configured: id.length > 0,
+        seeded: options.seeded,
+        channelId: id.length > 0 ? id : null,
+        authoritative: shouldTreatChannelAsAuthority(options),
+        cachedEvents: options.entry?.events.length ?? 0,
+        cachedFetchedAt: options.entry?.fetchedAt ?? null,
+        lastReconcile: options.status?.lastReconcile ? new Date(options.status.lastReconcile).toISOString() : null,
+        lastError: options.status?.lastError ?? null,
+    };
+}
+
+/**
+ * Apply a diff to the channel.
+ *
+ * Posts and edits are attempted independently so one oversized or rejected event
+ * cannot stop the rest of the archive from being written. Deletes are attempted
+ * last: they are the only destructive step, and doing them after the writes means
+ * a mid-run failure leaves the channel with a superset of the archive rather than
+ * a gap.
+ *
+ * Returns counts plus warnings; it never throws, because a reconcile failing
+ * halfway must not blank the calendar. The next run repairs it, since the diff is
+ * computed fresh every time.
+ */
+export async function applyArchiveDiff(
+    token: string,
+    channelId: string,
+    desired: CalendarEvent[],
+    existing: ArchivedEvent[],
+    options: {
+        /**
+         * Whether messages for events absent from `desired` may be removed.
+         *
+         * WARNING: Pass FALSE from the seed. The seed posts events KV already holds,
+         * and an event the archive should keep can legitimately be missing from
+         * `desired` during a seed (a failed lookup, a stale cache being
+         * reconstructed). Deleting there would destroy history on the one
+         * operation that is supposed to preserve it. Only the steady-state
+         * reconcile deletes, and only because its `desired` set is computed
+         * from the channel itself.
+         */
+        allowDeletes?: boolean;
+    } = {},
+): Promise<ReconcileResult> {
+    const result = emptyReconcileResult();
+    const diff = diffArchive(desired, existing);
+    result.unchanged = diff.unchanged;
+
+    for (const event of diff.toPost) {
+        const payload = renderArchiveMessage(event);
+        if (!payloadFits(payload)) {
+            result.tooLarge.push(event.id);
+            continue;
+        }
+        const posted = await postArchiveMessage(token, channelId, payload);
+        if (!posted.ok) {
+            result.warnings.push(posted.detail);
+            continue;
+        }
+        result.posted++;
+    }
+
+    for (const { messageId, event } of diff.toEdit) {
+        const payload = renderArchiveMessage(event);
+        if (!payloadFits(payload)) {
+            result.tooLarge.push(event.id);
+            continue;
+        }
+        const edited = await editArchiveMessage(token, channelId, messageId, payload);
+        if (!edited.ok) {
+            result.warnings.push(edited.detail);
+            continue;
+        }
+        result.edited++;
+    }
+
+    if (options.allowDeletes !== false) {
+        for (const messageId of diff.toDelete) {
+            const removed = await deleteArchiveMessage(token, channelId, messageId);
+            if (!removed.ok) {
+                result.warnings.push(removed.detail);
+                continue;
+            }
+            result.deleted++;
+        }
+    }
+
+    return result;
+}
+
+/**
+ * Reconcile the channel against Discord's live list and the audit log.
+ *
+ * Returns the merged archive (which the caller writes to KV) plus what changed.
+ * On a failed channel read the archive is NOT written and the caller keeps
+ * serving whatever the cache holds -- see the WARNING on
+ * `readArchiveChannel`.
+ */
+export async function reconcileArchiveChannel(options: {
+    token: string;
+    channelId: string;
+    /** Events already held by the cache. Used when the channel read fails. */
+    cached: CalendarEvent[];
+    /** Discord's live list, already normalized. */
+    live: CalendarEvent[];
+    now: Date;
+    retentionMs?: number;
+    /** Ids the audit log says were deleted. */
+    deletedIds?: ReadonlySet<string>;
+}): Promise<
+    | {
+          ok: true;
+          events: CalendarEvent[];
+          result: ReconcileResult;
+      }
+    | {
+          ok: false;
+          detail: string;
+          /** What the caller should serve in the meantime. */
+          events: CalendarEvent[];
+      }
+> {
+    const read = await readArchiveChannel(options.token, options.channelId);
+    if (!read.ok) {
+        // Rule 1. A failed read is NOT an empty archive: serve the cache and
+        // leave the channel alone. The merge is still computed over the cache so
+        // the caller can keep the calendar current from KV alone, which is the
+        // pre-existing behavior.
+        return {
+            ok: false,
+            detail: read.detail,
+            events: mergeArchive(
+                options.cached,
+                options.live,
+                options.now,
+                options.retentionMs ?? KEEP_FOREVER_MS,
+                options.deletedIds,
+            ),
+        };
+    }
+
+    const desired = mergeArchive(
+        read.archived.map((entry) => entry.event),
+        options.live,
+        options.now,
+        options.retentionMs ?? KEEP_FOREVER_MS,
+        options.deletedIds,
+    );
+
+    const result = await applyArchiveDiff(options.token, options.channelId, desired, read.archived);
+    return { ok: true, events: desired, result };
+}
+
+/** Payload for one event, exposed so the seed route posts exactly what the cron does. */
+export function archivePayloadFor(event: CalendarEvent): ArchiveMessagePayload {
+    return renderArchiveMessage(event);
+}

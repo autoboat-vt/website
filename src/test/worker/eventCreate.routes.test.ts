@@ -35,7 +35,15 @@ const ENV = {
     OAUTH_REDIRECT_URI: `${PROD_ORIGIN}/calendar/`,
 };
 
-const FUTURE = "2026-11-05T19:00:00.000Z";
+/**
+ * A date far enough ahead that the "must be in the future" rule holds.
+ *
+ * WARNING: A hardcoded date rots. It was 2026-11-05, which fell into the past and
+ * took 10 tests with it -- the failure looked like a broken create endpoint
+ * rather than a stale fixture. Deriving it from the clock keeps the rule under
+ * test without the calendar deciding when the suite breaks.
+ */
+const FUTURE = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
 /** KV stub that records writes so the archive-merge assertion can inspect them. */
 function makeKv(store: Record<string, unknown> = {}) {

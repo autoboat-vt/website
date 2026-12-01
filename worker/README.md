@@ -63,6 +63,9 @@ keeps everything, exactly as before.
 | `GET /manage/gallery/order` | The visible photos, in their current display order. **Officers only.** |
 | `PUT /manage/gallery/order` | Sets the display order. **Officers only.** |
 | `POST /manage/gallery/sync` | Forces a Drive sync. Token-gated, for CI or an operator. |
+| `GET /archive/health` | Archive diagnostics: is the channel configured, seeded, and authoritative. Public, read-only, no event data. |
+| `POST /manage/archive/seed` | Moves the current history into the archive channel and sets the seeded flag. **Officers only.** Idempotent. |
+| `POST /manage/archive/reconcile` | Runs the cron's reconcile on demand. **Officers only.** |
 
 ### `GET /telemetry/metrics`
 
@@ -516,22 +519,33 @@ link it from any public page.
 
 ### Granting a permission to an already-invited bot
 
-The bot needs **two** permissions, and re-opening the invite URL is NOT how you
-add one to a server that already has the bot:
+The bot needs **five** permissions now (two for events + three for the archive
+channel), and re-opening the invite URL is NOT how you add one to a server that
+already has the bot:
 
 | Permission | Value | Needed for |
 | --- | --- | --- |
 | `VIEW_CHANNEL` | 1024 (`1 << 10`) | reading scheduled events and the audit log |
 | `VIEW_AUDIT_LOG` | 128 (`1 << 7`) | seeing that an event was deleted (vs. merely finishing) |
+| `READ_MESSAGE_HISTORY` | 65536 (`1 << 16`) | reading the archive channel back |
+| `SEND_MESSAGES` | 2048 (`1 << 11`) | posting events into the archive channel |
+| `MANAGE_MESSAGES` | 8192 (`1 << 13`) | editing archive posts, and removing deleted events |
 
-Combined: **1152**.
+Combined: **77824** (1152 + 66688).
 
 WARNING: **The invite URL sets permissions only on FIRST invite.** If the bot is
 already in the server, re-opening
-`https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot&permissions=1152`
+`https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot&permissions=77824`
 does nothing -- it redirects to the app's page with no error and grants nothing.
 This is the trap: it looks like it worked, and the audit read then fails
 silently (the archive just keeps deleted events as history).
+
+The three archive permissions apply to the channel too, and the simplest way to
+grant them is the channel's own permission overwrite: give the bot's role
+`View Channel`, `Read Message History`, `Send Messages` and `Manage Messages`
+there. They can live on the bot's server-wide role instead, but the channel is
+officer-only anyway, so scoping them to it keeps the bot from being able to post
+in unrelated channels.
 
 To update an existing install, use the **bot's auto-created role**:
 
@@ -1011,6 +1025,99 @@ A legacy entry written before retention (a bare array rather than
 `{ fetchedAt, events }`) is read as infinitely stale, so it is refetched and
 rewritten in the new shape on first use instead of being dropped.
 
+## The archive channel (authoritative store)
+
+WARNING: **When `ARCHIVE_CHANNEL_ID` is set AND the channel has been seeded, the
+Discord channel is the AUTHORITY for the event history and `events:v2` is just a
+cache.** The reason is that a single KV value holding the entire history had no
+second copy: one bad write, a lost key, or a shape change destroyed it
+permanently. This section is the operational summary; the design rationale is in
+`docs/superpowers/specs/2026-11-30-discord-archive-channel-design.md`.
+
+### What it looks like
+
+One message per event, posted by the bot, in an officer-only text channel. Each
+message has a marker line, a readable YAML block for humans, and a JSON record
+that is the actual data:
+
+```text
+<!-- autoboat-archive:v1 -->
+**Subteam Weekly Meeting** | starts 2026-11-30T19:00:00-05:00
+(yaml block - display only, never parsed back)
+(json block - the record, parsed on every read)
+```
+
+WARNING: **YAML is display, JSON is storage.** YAML's implicit typing turns a bare
+`yes` into a boolean, an unquoted date into a date object, and `01234` into
+something parser-dependent. On the only copy of the team's history that is a
+data-loss vector, so the machine-readable half is JSON. Officers read the YAML.
+
+Messages without the marker are never edited or deleted, so the channel can be
+used for conversation.
+
+### The three safety rules
+
+These are enforced in `worker/src/archiveSync.ts` and asserted in
+`src/test/worker/archiveChannel.routes.test.ts`:
+
+1. **Never write the channel from a partial read.** A failed page fails the whole
+   read, and a failed read means no channel write at all. A failed read is NOT an
+   empty archive -- the cache is served instead.
+2. **Never treat the channel as authoritative before it is seeded.** The seeded
+   flag is `archive:seeded:v1` in KV. Until it is set, the channel is inert and
+   everything behaves exactly as it did before.
+3. **Never write the channel while the audience config is broken.** With no
+   officer channel every event normalizes as `public`, so a write would
+   permanently mislabel officer events in the authoritative copy.
+
+### Setup
+
+1. Create an **officer-only text channel** (deny `@everyone` View Channel; allow
+   the officer role and the bot).
+2. Give the bot `View Channel`, `Read Message History`, `Send Messages` and
+   `Manage Messages` on that channel -- see "Granting a permission to an
+   already-invited bot".
+3. Set `ARCHIVE_CHANNEL_ID` in `wrangler.jsonc` and deploy.
+4. **Seed it.** Until you do, the channel is inert:
+
+   ```bash
+   curl -s https://<worker-url>/archive/health   # configured=true, seeded=false
+   curl -X POST -H "Authorization: Bearer <officer session token>" \
+        https://<worker-url>/manage/archive/seed
+   ```
+
+   The seed computes the target set from KV + Discord's live list + the audit
+   log, posts the missing events, then reads the channel back and compares ids
+   exactly. It only sets the seeded flag if they match. It is idempotent and
+   resumable: running it again posts only what is missing. It never deletes and
+   never truncates.
+5. Verify: `curl /archive/health` should report `authoritative: true`.
+
+### Operations
+
+- The cron reconciles every 15 minutes (`*/15 * * * *`). It reads the channel,
+  fetches Discord, reads the audit log, and diffs. A no-op run writes nothing to
+  the channel.
+- `POST /manage/archive/reconcile` runs the same reconcile on demand, for when
+  you do not want to wait for the cron.
+- Deleting an event deletes its archive message. There are **no tombstones** --
+  the team decided a deleted event should disappear, not linger as history. The
+  audit log is the only signal that separates "deleted" from "completed", so the
+  guarantee is "honored while the audit entry is still readable", not absolute.
+- Deleting or editing a message by hand IS an edit to the archive. That is
+  intended: the channel is the truth. The one thing the next reconcile will undo
+  is deleting the message of an event Discord still lists.
+
+### Troubleshooting
+
+| Symptom | Cause |
+| --- | --- |
+| `/archive/health` says `seeded: false` | Seed never ran, or ran and did not verify. Re-run `POST /manage/archive/seed`. |
+| `authoritative: false` with `configured: true, seeded: true` | `OFFICERS_CHANNEL_ID` is blank, so classification is off. |
+| Seed returns 409 with a `missing` list | A post or edit failed (usually permissions). Grant `Send Messages`/`Manage Messages` and re-run. |
+| Seed returns 409 with `tooLarge` | An event's record exceeds Discord's 4096-char embed limit. The event is skipped, never truncated. |
+| `lastError` mentions `403` | The bot cannot read or write the channel. Check the channel overwrites. |
+
 ## KV write budget
 
 WARNING: **This Worker runs on the Workers KV FREE tier: 1,000 writes/day.** Reads
@@ -1046,6 +1153,30 @@ stored value larger, not the writes more frequent: that is exactly why
 freshness moved into `fetchedAt` rather than being left to KV's expiry. A
 separate archive key would double writes/day to ~960 and put the free tier over
 budget.
+
+### The archive channel adds ~192 writes/day
+
+`ARCHIVE_CHANNEL_ID` makes the Discord channel the authoritative record and
+demotes `events:v2` to a cache. That adds NO writes to the read path -- the
+channel is still read only on a miss, and the cache write count is unchanged.
+
+It does add two scheduled writes, both on the 15-minute cron rather than on a
+request:
+
+| Write | Per run | Per day |
+| --- | --- | --- |
+| `events:v2` (mirror the reconciled set) | 1 | 96 |
+| `archive:status:v1` (timestamp, error, audit watermark) | 1 | 96 |
+
+Total ~192/day. With the gallery cron (288), the events cache at a 180 s TTL
+(~480) and the archive's ~192, a busy day lands around 960 of the 1,000 allowed.
+WARNING: **That is a thin margin.** Do not tighten `CACHE_TTL_SECONDS`, the
+gallery cron, or the archive cron without redoing this arithmetic -- the failure
+mode is not graceful (see above).
+
+NOTE: `archive:status:v1` is a second key despite the "one key" invariant, and
+that is deliberate: the invariant is about the READ path, where a second
+per-miss write would double 480 writes/day. This key is never written on a miss.
 
 ## Why not Discord webhooks?
 

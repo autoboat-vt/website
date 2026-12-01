@@ -1,5 +1,5 @@
 ---
-description: "Use when working on the Cloudflare Worker in worker/ that serves Discord guild scheduled events: the /events, /officers/*, /calendar.ics and /audiences routes, KV caching and the retention archive, the KV write budget, audience gating by Discord channel, wrangler.jsonc vars and secrets, the ?channels= query, .ics serialization, rrule conversion, the in-description cancellation convention, and officer event creation/deletion over Discord OAuth. The month grid, modal, map, subteam picker and client-side expansion live in calendar.instructions.md."
+description: "Use when working on the Cloudflare Worker in worker/ that serves Discord guild scheduled events: the /events, /officers/*, /calendar.ics and /audiences routes, the Discord archive channel that is the authoritative event store (message format, seeded flag, cron reconcile, /archive/health), KV as a cache, the KV write budget, audience gating by Discord channel, wrangler.jsonc vars and secrets, the ?channels= query, .ics serialization, rrule conversion, the in-description cancellation convention, and officer event creation/deletion over Discord OAuth. The month grid, modal, map, subteam picker and client-side expansion live in calendar.instructions.md."
 applyTo: "worker/**, src/test/worker/**, src/components/EventCreator.tsx, src/lib/eventManage.ts, src/test/components/EventCreator.test.tsx"
 ---
 
@@ -107,6 +107,14 @@ time** (`x-cache: HIT`, real events).
   not match lookalikes such as `localhost.evil.example`.
 
 ## Past-event retention (why the cache is an archive)
+
+WARNING: **The CHANNEL is now the authority and KV is the cache, once
+`ARCHIVE_CHANNEL_ID` is set and the channel is seeded.** See "The archive channel"
+below, and `docs/superpowers/specs/2026-11-30-discord-archive-channel-design.md`
+for the rationale. The merge rules in this section are unchanged and still the
+mechanism -- only the STORE moved. Two invariants matter: the channel is never
+written from a partial read, and it is never treated as authoritative before the
+`archive:seeded:v1` flag is set.
 
 WARNING: **Discord's `GET /guilds/{id}/scheduled-events` returns ONLY `SCHEDULED`
 and `ACTIVE` events.** `COMPLETED` and `CANCELED` are terminal, so an event
@@ -701,6 +709,58 @@ create/update/delete events only exist on the Gateway (persistent bot WebSocket
 connection), which requires an always-on process. The Worker + KV approach is the
 smallest server-side surface that works for a read-only calendar.
 
+## The archive channel (authoritative store)
+
+Files: `worker/src/archiveChannel.ts` (pure format + diff),
+`worker/src/archiveDiscord.ts` (channel HTTP), `worker/src/archiveSync.ts`
+(authority rules + reconcile), wired in `worker/src/index.ts`.
+
+- `ARCHIVE_CHANNEL_ID` names an **officer-only text channel** that holds one
+  message per event. It holds BOTH public and officer events, which is safe only
+  because the channel itself is officer-only. Never point it at a channel
+  `@everyone` can read.
+- `archive:seeded:v1` in KV gates everything. Until it is `"1"` the channel is
+  inert and the Worker behaves exactly as it did before. This is why a wrong
+  channel id or a half-finished seed is harmless rather than catastrophic.
+- The cron (`*/15 * * * *`) reconciles; `POST /manage/archive/seed` and
+  `POST /manage/archive/reconcile` are officer-session gated;
+  `GET /archive/health` is public and read-only.
+- Bot permissions needed on the channel: `READ_MESSAGE_HISTORY` (65536),
+  `SEND_MESSAGES` (2048), `MANAGE_MESSAGES` (8192), plus the existing
+  `VIEW_CHANNEL` + `VIEW_AUDIT_LOG`. Total role value **77824**.
+
+WARNING: **YAML is display only; JSON is the record.** Each message carries a
+readable YAML block officers read and a JSON block the reconciler parses. Do not
+promote YAML to the storage format: its implicit typing (`yes` -> boolean,
+unquoted dates -> date objects, `01234` -> parser-dependent) is a data-loss
+vector on the only copy of the team's history. The YAML block is excluded from
+the change-detection hash, so tidying it does not cause a rewrite.
+
+WARNING: **Three rules, each of which loses data if removed.** (1) Never write the
+channel from a partial read -- a failed page fails the whole read and nothing is
+written. (2) Never treat the channel as authoritative before the seeded flag.
+(3) Never write the channel while `audienceIsConfigured` is false, because every
+event normalizes as `public` and the mislabel would be permanent. All three are
+asserted in `src/test/worker/archiveChannel.routes.test.ts`; that suite caught a
+real violation of rule 3 during development, so do not weaken it.
+
+WARNING: **There are NO tombstones.** Deleting an event deletes its message. The
+audit log (action type 102) is the only signal that separates a deletion from a
+completion, and it is best-effort and time-bounded: the reconciler pages
+backwards to a watermark stored in `archive:status:v1`, but a deletion whose
+audit entry has expired cannot be detected. Document it as "honored while the
+audit entry is still readable", never as absolute.
+
+WARNING: **Records go in an embed, not message content.** Discord caps message
+content at 2000 characters and an event description can reach 1024 before JSON
+escaping. Embed descriptions allow 4096. A record that still does not fit is
+reported in `tooLarge` and skipped -- never truncated, because a truncated record
+restores as corrupt data.
+
+NOTE: `applyArchiveDiff` writes posts and edits before deletes, so a mid-run
+failure leaves the channel with a superset rather than a gap. Duplicate messages
+for one id are cleaned up by keeping the first and deleting the rest.
+
 ## Worker env configuration
 
 `worker/wrangler.jsonc` holds public config as `vars`:
@@ -714,6 +774,10 @@ smallest server-side surface that works for a read-only calendar.
 - `OFFICERS_CHANNEL_ID` -- the one officer voice channel; see "Audience gating".
   Absent uses `DEFAULT_OFFICERS_CHANNEL_ID`; blank means "no officer channel" and
   makes the Worker serve nothing.
+- `ARCHIVE_CHANNEL_ID` -- the officer-only TEXT channel holding the durable event
+  archive; see "The archive channel". Production value `1577146572318183445`.
+  Unset means the feature is off. It holds public AND officer events, which is
+  safe only because the channel is officer-only.
 - `CACHE_TTL_SECONDS` -- how long a cached payload stays fresh, `180` in production
   config (`parseTtlSeconds` falls back to `180` for unparseable/missing values).
   Do NOT lower it to "refresh faster": on the KV free tier this value is a hard

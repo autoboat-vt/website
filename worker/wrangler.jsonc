@@ -105,6 +105,25 @@
         // Verify with `curl <worker-url>/audiences`.
         "OFFICERS_CHANNEL_ID": "1550594891766308997",
 
+        // Officer-only TEXT channel that holds the durable event archive.
+        //
+        // This channel is the AUTHORITY for the event history; KV is a cache in
+        // front of it. One message per event, with a readable YAML block and a
+        // JSON record (see worker/src/archiveChannel.ts). A cron reconciles it
+        // with Discord every 15 minutes.
+        //
+        // WARNING: It holds BOTH public and officer events, which is safe only
+        // because the channel itself is officer-only. Never point this at a
+        // channel @everyone can read -- officer events are archived here
+        // alongside the public ones.
+        //
+        // WARNING: Leave this unset (or blank) until the channel exists AND the
+        // bot can read/write it. Enabling it without seeding does nothing
+        // (the channel is inert until seeded), but the seed needs the bot to
+        // have READ_MESSAGE_HISTORY + SEND_MESSAGES + MANAGE_MESSAGES on it.
+        // Verify with: curl <worker-url>/archive/health
+        "ARCHIVE_CHANNEL_ID": "1577146572318183445",
+
         // Discord application OAuth2 client id, for the "add event" login.
         // PUBLIC -- it appears in the authorize URL the browser visits. Find it
         // in the Discord developer portal -> your application -> OAuth2.
@@ -177,7 +196,26 @@
     // A run with nothing new still writes the manifest (to record `syncedAt`),
     // which is what keeps the cost predictable rather than bursty.
     "triggers": {
-        "crons": ["*/5 * * * *"]
+        "crons": [
+            "*/5 * * * *",
+            // Event archive reconcile, every 15 minutes.
+            //
+            // WHY: the archive channel is the authoritative record, and without a
+            // cron it would only be reconciled when someone visited the calendar.
+            // A quiet week would leave the record stale, which is the opposite of
+            // what a durable archive is for.
+            //
+            // WARNING: This runs the SAME `scheduled` handler as the gallery job. Both
+            // jobs are guarded independently (see the handler), so a deployment
+            // with Drive unconfigured still reconciles events.
+            //
+            // WARNING: Cost is one KV write of the events key plus one of
+            // `archive:status:v1` per run -- ~192/day. Combined with the gallery's
+            // 288 and the events cache's ~480 (at a 180s TTL), that is ~960 of the
+            // free tier's 1,000 writes/day. Do NOT tighten any of the three
+            // intervals without redoing that arithmetic; see CACHE_TTL_SECONDS.
+            "*/15 * * * *"
+        ]
     },
     // R2 bucket holding the mirrored gallery images.
     //
