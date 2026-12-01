@@ -73,7 +73,7 @@ which A fixes by demotion rather than deletion.
 One new optional var in `worker/wrangler.jsonc`:
 
 - `ARCHIVE_CHANNEL_ID` -- the officer-only text channel that holds the archive.
-  Production value `1577146572318183445`. Unset or blank means the feature is
+  Production value `1577180088313839707`. Unset or blank means the feature is
   off: no seeding, no cron reconcile, and the Worker behaves exactly as it does
   today. Public config, not a secret: a channel id is not a capability, and the
   channel's own permission overwrites are what keep it officer-only.

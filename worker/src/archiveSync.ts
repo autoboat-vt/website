@@ -202,6 +202,40 @@ export function nextMissingSince(
     return next;
 }
 
+/**
+ * The recorded message ids, but only if they belong to THIS channel.
+ *
+ * WARNING: Discord message ids are scoped to a channel, so a channel that was
+ * recreated or re-pointed invalidates all of them. Trusting stale ids would make
+ * every event look archived and post nothing to the new channel. Returning an
+ * empty map instead means the next reconcile simply posts the archive afresh,
+ * which is the correct recovery.
+ */
+export function messageIdsForChannel(
+    entry: EventsCacheEntry | null,
+    channelId: string | undefined,
+): Record<string, string> {
+    if (!entry?.messageIds) return {};
+    const id = channelId?.trim();
+    if (!id) return {};
+    if (entry.messageIdsChannelId !== id) return {};
+    return entry.messageIds;
+}
+
+/**
+ * Whether the recorded state belongs to a DIFFERENT channel, so the archive must
+ * be treated as unseeded for this one.
+ *
+ * Returning true is not an error: it just means the seeded flag and ids describe
+ * another channel and cannot be trusted here.
+ */
+export function channelChanged(entry: EventsCacheEntry | null, channelId: string | undefined): boolean {
+    const id = channelId?.trim();
+    if (!id) return false;
+    if (!entry?.messageIdsChannelId) return false;
+    return entry.messageIdsChannelId !== id;
+}
+
 /** Build the health report from the values the Worker already holds. */
 export function archiveHealth(options: {
     channelId: string | undefined;

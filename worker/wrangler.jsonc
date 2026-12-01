@@ -122,7 +122,7 @@
         // (the channel is inert until seeded), but the seed needs the bot to
         // have READ_MESSAGE_HISTORY + SEND_MESSAGES + MANAGE_MESSAGES on it.
         // Verify with: curl <worker-url>/archive/health
-        "ARCHIVE_CHANNEL_ID": "1577146572318183445",
+        "ARCHIVE_CHANNEL_ID": "1577180088313839707",
 
         // Discord application OAuth2 client id, for the "add event" login.
         // PUBLIC -- it appears in the authorize URL the browser visits. Find it

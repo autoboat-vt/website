@@ -68,6 +68,17 @@ export interface EventsCacheEntry {
      * floor, never an override.
      */
     messageIds?: Record<string, string>;
+    /**
+     * The archive channel `messageIds` belongs to.
+     *
+     * WARNING: Load-bearing. The ids are Discord message ids, which are scoped to a
+     * channel. If the channel is replaced (recreated, re-pointed, moved), the
+     * recorded ids refer to messages that no longer count -- and trusting them
+     * would make the reconciler believe every event is already archived and post
+     * NOTHING to the new channel, leaving it permanently empty and looking
+     * broken. Ids are only used when this matches the configured channel.
+     */
+    messageIdsChannelId?: string;
 }
 
 /**
@@ -250,7 +261,11 @@ export function parseCacheEntry(value: unknown): EventsCacheEntry | null {
         typeof entry.messageIds === "object" && entry.messageIds !== null
             ? (entry.messageIds as Record<string, string>)
             : undefined;
-    return { fetchedAt, events: entry.events as CalendarEvent[], messageIds };
+    const messageIdsChannelId =
+        typeof entry.messageIdsChannelId === "string" && entry.messageIdsChannelId
+            ? entry.messageIdsChannelId
+            : undefined;
+    return { fetchedAt, events: entry.events as CalendarEvent[], messageIds, messageIdsChannelId };
 }
 
 /**

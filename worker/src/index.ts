@@ -104,6 +104,8 @@ import {
     type ArchiveStatus,
     applyArchiveDiff,
     archiveHealth,
+    channelChanged,
+    messageIdsForChannel,
     type ReconcileResult,
     reconcileArchiveChannel,
 } from "./archiveSync";
@@ -686,7 +688,16 @@ async function loadEvents(
     // channel write here would permanently mislabel officer events in the
     // authoritative copy. Reading is harmless; writing is not.
     const archiveId = env.ARCHIVE_CHANNEL_ID?.trim();
-    const seeded = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
+    const seededFlag = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
+    // A recreated or re-pointed channel invalidates every recorded message id
+    // (they are channel-scoped) AND the seeded flag. Treating it as unseeded
+    // makes the next seed rebuild it; trusting the stale state would post
+    // nothing and leave the new channel permanently empty.
+    const moved = channelChanged(entry, archiveId);
+    const seeded = seededFlag && !moved;
+    if (moved) {
+        console.warn(`ARCHIVE_CHANNEL_ID changed to ${archiveId}; ignoring recorded message ids from the old channel`);
+    }
     if (archiveId && seeded && configured) {
         try {
             const reconciled = await reconcileArchiveChannel({
@@ -697,7 +708,7 @@ async function loadEvents(
                 now,
                 retentionMs: parseRetentionMs(env),
                 deletedIds,
-                knownMessageIds: entry?.messageIds ?? null,
+                knownMessageIds: messageIdsForChannel(entry, archiveId),
             });
             if (reconciled.ok) {
                 if (configured) {
@@ -718,7 +729,16 @@ async function loadEvents(
             // existing behavior is the correct degraded mode.
             console.warn(`archive channel unreadable, serving cache: ${reconciled.detail}`);
             if (configured) {
-                writeEventsCache(env, ctx, now, reconciled.events, retentionMs, ttlSeconds, entry?.messageIds);
+                writeEventsCache(
+                    env,
+                    ctx,
+                    now,
+                    reconciled.events,
+                    retentionMs,
+                    ttlSeconds,
+                    messageIdsForChannel(entry, archiveId),
+                    archiveId,
+                );
             }
             return { events: reconciled.events, cache: "MISS" };
         } catch (err) {
@@ -754,8 +774,13 @@ function writeEventsCache(
      * returns nothing. See `EventsCacheEntry.messageIds`.
      */
     messageIds?: Record<string, string>,
+    /**
+     * The channel those ids belong to. Recorded so a later channel change is
+     * detectable; ids are channel-scoped and must not outlive their channel.
+     */
+    messageIdsChannelId?: string,
 ): void {
-    const next: EventsCacheEntry = { fetchedAt: now.getTime(), events, messageIds };
+    const next: EventsCacheEntry = { fetchedAt: now.getTime(), events, messageIds, messageIdsChannelId };
     // WARNING: The key must NOT expire while the archive is unbounded, or the
     // whole history (and the point of retention) disappears silently when
     // the TTL lapses -- the next request would see no stored events and
@@ -830,8 +855,18 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
     const channelId = env.ARCHIVE_CHANNEL_ID?.trim();
     if (!channelId) return { skipped: "ARCHIVE_CHANNEL_ID is not set", result: null };
 
-    const seeded = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
-    if (!seeded) return { skipped: "archive channel has not been seeded", result: null };
+    const seededFlag = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
+    // A changed channel invalidates the flag and the ids together: the new
+    // channel is empty, so reconciling against recorded ids from the old one
+    // would post nothing and leave it blank.
+    const existingEntry = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
+    if (channelChanged(existingEntry, channelId)) {
+        return {
+            skipped: `ARCHIVE_CHANNEL_ID changed; run POST /manage/archive/seed to rebuild the archive channel`,
+            result: null,
+        };
+    }
+    if (!seededFlag) return { skipped: "archive channel has not been seeded", result: null };
 
     const config = audienceConfigFromEnv(env);
     if (!audienceIsConfigured(config)) {
@@ -871,7 +906,7 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
         missingSince: status.missingSince,
         // Proves an event is archived even when the channel read cannot see it,
         // which is what stops a reconcile re-posting the whole archive.
-        knownMessageIds: cached?.messageIds ?? null,
+        knownMessageIds: messageIdsForChannel(cached, channelId),
     });
 
     if (!reconciled.ok) {
@@ -880,7 +915,12 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
         // moving while the channel is unreachable.
         await env.EVENTS_KV.put(
             EVENTS_KV_KEY,
-            JSON.stringify({ fetchedAt: now.getTime(), events: reconciled.events, messageIds: cached?.messageIds }),
+            JSON.stringify({
+                fetchedAt: now.getTime(),
+                events: reconciled.events,
+                messageIds: messageIdsForChannel(cached, channelId),
+                messageIdsChannelId: channelId,
+            }),
         );
         return { skipped: reconciled.detail, result: null };
     }
@@ -891,6 +931,8 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
             fetchedAt: now.getTime(),
             events: reconciled.events,
             messageIds: reconciled.result.messageIds,
+            // Scoped: these ids are meaningless for any other channel.
+            messageIdsChannelId: channelId,
         }),
     );
     if (reconciled.usedKnownIds) {
@@ -1172,8 +1214,12 @@ async function handleGetAudiences(env: Env): Promise<Response> {
  */
 async function handleArchiveHealth(env: Env): Promise<Response> {
     const channelId = env.ARCHIVE_CHANNEL_ID?.trim();
-    const seeded = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
     const entry = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
+    // A changed channel invalidates the flag as well as the ids: report unseeded
+    // so the remedy ("run the seed") travels with the symptom instead of health
+    // claiming authority over a channel that holds nothing.
+    const moved = channelChanged(entry, channelId);
+    const seeded = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY)) && !moved;
     const status = await loadArchiveStatus(env);
     const audienceConfigured = audienceIsConfigured(audienceConfigFromEnv(env));
 
@@ -1202,6 +1248,12 @@ async function handleArchiveHealth(env: Env): Promise<Response> {
     const warnings: string[] = [];
     if (!channelId) {
         warnings.push("ARCHIVE_CHANNEL_ID is not set, so KV is the only store and history can be lost on a bad write.");
+    } else if (moved) {
+        warnings.push(
+            "ARCHIVE_CHANNEL_ID changed since the archive was seeded, so the channel is treated as unseeded. " +
+                "POST /manage/archive/seed with an officer session to rebuild it -- recorded message ids " +
+                "belong to the previous channel and are ignored.",
+        );
     } else if (!seeded) {
         warnings.push(
             "The archive channel has not been seeded, so it is inert. POST /manage/archive/seed with an " +
@@ -1298,7 +1350,7 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
     // returns nothing (no READ_MESSAGE_HISTORY, a Discord hiccup) would otherwise
     // make the seed re-post the entire history on every run, which is exactly how
     // the channel filled with duplicates.
-    const knownIds = cached?.messageIds ?? {};
+    const knownIds = messageIdsForChannel(cached, channelId);
     const seedExisting = new Map(read.archived.map((entry) => [entry.event.id, entry]));
     for (const event of desired) {
         if (seedExisting.has(event.id)) continue;
@@ -1362,7 +1414,12 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
     // reconcile idempotent instead of re-posting everything.
     await env.EVENTS_KV.put(
         EVENTS_KV_KEY,
-        JSON.stringify({ fetchedAt: now.getTime(), events: desired, messageIds: seeded.messageIds }),
+        JSON.stringify({
+            fetchedAt: now.getTime(),
+            events: desired,
+            messageIds: seeded.messageIds,
+            messageIdsChannelId: channelId,
+        }),
     );
 
     return managementJson(

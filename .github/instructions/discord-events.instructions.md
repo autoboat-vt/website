@@ -808,7 +808,7 @@ and its results are ADDED to the confirmed set, never used to subtract.
   Absent uses `DEFAULT_OFFICERS_CHANNEL_ID`; blank means "no officer channel" and
   makes the Worker serve nothing.
 - `ARCHIVE_CHANNEL_ID` -- the officer-only TEXT channel holding the durable event
-  archive; see "The archive channel". Production value `1577146572318183445`.
+  archive; see "The archive channel". Production value `1577180088313839707`.
   Unset means the feature is off. It holds public AND officer events, which is
   safe only because the channel is officer-only.
 - `CACHE_TTL_SECONDS` -- how long a cached payload stays fresh, `180` in production

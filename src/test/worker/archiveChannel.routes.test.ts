@@ -20,7 +20,7 @@ import worker from "../../../worker/src/index";
 const GUILD = "1017960606403416085";
 const OFFICER_VOICE = "1550594891766308997";
 const SOFTWARE_VOICE = "1550592611859955862";
-const ARCHIVE_CHANNEL = "1577146572318183445";
+const ARCHIVE_CHANNEL = "1577180088313839707";
 const PROD_ORIGIN = "https://autoboat.aoe.vt.edu";
 
 const ENV = {
@@ -576,6 +576,7 @@ describe("idempotency without a working read", () => {
                 fetchedAt: 0,
                 events: [record],
                 messageIds: { "live-1": "m-known" },
+                messageIdsChannelId: ARCHIVE_CHANNEL,
             },
         });
         const { calls } = await call("/events", { kv, messages: [] });
@@ -602,5 +603,78 @@ describe("idempotency without a working read", () => {
         const { calls } = await call("/events", { kv, messages: [archiveMessage("m-live", "live-1", "x")] });
         // live-1 is already archived, so nothing is posted for it.
         expect(calls.filter((c) => c.method === "POST").length).toBeLessThan(2);
+    });
+});
+
+describe("a recreated channel must be rebuilt, not skipped", () => {
+    // Discord message ids are channel-scoped. When ARCHIVE_CHANNEL_ID points at a
+    // NEW channel, recorded ids from the old one are meaningless -- and
+    // trusting them made every event look archived, so nothing was posted and
+    // the new channel stayed empty while health reported authoritative: true.
+    const record = {
+        id: "live-1",
+        name: "Software Work Session",
+        description: null,
+        start: "2026-10-01T19:00:00.000Z",
+        end: null,
+        status: "scheduled",
+        location: null,
+        userCount: null,
+        isRecurring: false,
+        image: null,
+        recurrenceRule: null,
+        channelId: SOFTWARE_VOICE,
+        audience: "public",
+        cancelledDates: [],
+    };
+
+    it("does not trust message ids recorded for a DIFFERENT channel", async () => {
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": {
+                fetchedAt: 0,
+                events: [record],
+                messageIds: { "live-1": "old-channel-message" },
+                messageIdsChannelId: "999999999999999999",
+            },
+        });
+        const { calls, res } = await call("/events", { kv, messages: [] });
+        // The channel change makes the archive INERT rather than silently
+        // authoritative: nothing is posted on a page read, and the event is
+        // still served from the cache so the calendar does not break.
+        expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+        const body = (await res.json()) as { id: string }[];
+        expect(body.map((e) => e.id)).toContain("live-1");
+    });
+
+    it("treats a channel change as unseeded, so nothing is served as authoritative", async () => {
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": {
+                fetchedAt: 0,
+                events: [record],
+                messageIds: { "live-1": "old-channel-message" },
+                messageIdsChannelId: "999999999999999999",
+            },
+        });
+        const { res } = await call("/archive/health", { kv });
+        const body = (await res.json()) as { authoritative: boolean; seeded: boolean };
+        expect(body.authoritative).toBe(false);
+        expect(body.seeded).toBe(false);
+    });
+
+    it("still trusts ids recorded for the CURRENT channel", async () => {
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": {
+                fetchedAt: 0,
+                events: [record],
+                messageIds: { "live-1": "current" },
+                messageIdsChannelId: ARCHIVE_CHANNEL,
+            },
+        });
+        const { calls } = await call("/events", { kv, messages: [] });
+        // live-1 is known-archived here, so only the officer event is posted.
+        expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
     });
 });
