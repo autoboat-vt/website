@@ -164,12 +164,14 @@ export async function postArchiveMessage(
     channelId: string,
     payload: ArchiveMessagePayload,
 ): Promise<{ ok: true; messageId: string } | { ok: false; detail: string }> {
-    const result = await discordRequest(
-        token,
-        "POST",
-        `/channels/${channelId}/messages`,
-        payload,
-        "Archived by the AutoBoat website",
+    const result = await withRetry(() =>
+        discordRequest(
+            token,
+            "POST",
+            `/channels/${channelId}/messages`,
+            payload,
+            "Archived by the AutoBoat website",
+        ),
     );
     if (!result.ok) return { ok: false, detail: `${result.detail} posting to archive channel ${channelId}` };
     const messageId = (result.data as { id?: unknown } | null)?.id;

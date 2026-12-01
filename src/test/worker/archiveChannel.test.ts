@@ -1,4 +1,6 @@
 /**
+ * @jest-environment node
+ *
  * Unit tests for the Discord archive channel format and reconciliation diff.
  *
  * This module is the record of LAST RESORT: it decides what lands in the channel
@@ -216,5 +218,76 @@ describe("parseSeedFlag", () => {
         expect(parseSeedFlag(1)).toBe(false);
         expect(parseSeedFlag(null)).toBe(false);
         expect(parseSeedFlag(undefined)).toBe(false);
+    });
+});
+
+describe("rate limit handling (archiveDiscord)", () => {
+    const realFetch = global.fetch;
+    afterEach(() => {
+        global.fetch = realFetch;
+        jest.useRealTimers();
+    });
+
+    it("retries a 429 on message CREATE, which is the throttled route", async () => {
+        // WARNING: This is the regression that shipped once. The retry wrapper was
+        // applied to edit and delete but NOT to create, and creates are the
+        // route Discord rate limits -- so a seed still stormed and reported
+        // every event as missing. Assert the POST path itself.
+        const { postArchiveMessage } = await import("../../../worker/src/archiveDiscord");
+        const { renderArchiveMessage } = await import("../../../worker/src/archiveChannel");
+
+        let attempt = 0;
+        global.fetch = jest.fn(async () => {
+            attempt++;
+            if (attempt === 1) {
+                return {
+                    ok: false,
+                    status: 429,
+                    headers: new Headers({ "Retry-After": "0.01" }),
+                    clone: () => ({ json: async () => ({ retry_after: 0.01 }) }),
+                } as unknown as Response;
+            }
+            return { ok: true, status: 200, json: async () => ({ id: "new-id" }) } as unknown as Response;
+        }) as unknown as typeof fetch;
+
+        const result = await postArchiveMessage("token", "123", renderArchiveMessage(event()));
+        expect(attempt).toBe(2);
+        expect(result).toEqual({ ok: true, messageId: "new-id" });
+    });
+
+    it("gives up after a bounded number of 429s instead of looping", async () => {
+        const { postArchiveMessage } = await import("../../../worker/src/archiveDiscord");
+        const { renderArchiveMessage } = await import("../../../worker/src/archiveChannel");
+
+        let attempt = 0;
+        global.fetch = jest.fn(async () => {
+            attempt++;
+            return {
+                ok: false,
+                status: 429,
+                headers: new Headers({ "Retry-After": "0.01" }),
+                clone: () => ({ json: async () => ({ retry_after: 0.01 }) }),
+            } as unknown as Response;
+        }) as unknown as typeof fetch;
+
+        const result = await postArchiveMessage("token", "123", renderArchiveMessage(event()));
+        expect(result.ok).toBe(false);
+        expect(attempt).toBeGreaterThan(1);
+        expect(attempt).toBeLessThanOrEqual(6);
+    });
+
+    it("does NOT retry a 403, so a permission problem fails fast", async () => {
+        const { postArchiveMessage } = await import("../../../worker/src/archiveDiscord");
+        const { renderArchiveMessage } = await import("../../../worker/src/archiveChannel");
+
+        let attempt = 0;
+        global.fetch = jest.fn(async () => {
+            attempt++;
+            return { ok: false, status: 403, headers: new Headers() } as unknown as Response;
+        }) as unknown as typeof fetch;
+
+        const result = await postArchiveMessage("token", "123", renderArchiveMessage(event()));
+        expect(result.ok).toBe(false);
+        expect(attempt).toBe(1);
     });
 });
