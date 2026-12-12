@@ -468,6 +468,23 @@ Both get the same treatment (to a reader they mean the same thing) but the modal
 distinguishes them (see "Event detail modal"). The mobile day-cell dots and the
 agenda rows reuse the same helper, so all three surfaces stay in sync.
 
+**Stop-On (series end).** The end bound is parsed in the Worker and baked into the
+RRULE as `UNTIL`, so `expandRecurrences` needs no special case -- the rule simply
+stops generating occurrences. Two client-side details do matter:
+
+- `describeRecurrence` replaces rrule's "until <date>" tail with
+  "through <named day>" when `event.stopOn` is present. The `UNTIL` instant is
+  local midnight AFTER the chosen day, so rrule's UTC rendering would name the
+  next day. `formatCalendarDate` (same module) does the formatting in UTC on
+  purpose, since the value is already a local calendar date.
+- `EventCreator` shows the **Stop on** `<input type="date">` only when the
+  repeat select is not "none". It sends `stopOn: "YYYY-MM-DD"`, never a
+  timestamp, and the field is cleared on a successful create along with the
+  other fields.
+
+See "Stop-On (in-description series end)" in `discord-events.instructions.md` for
+the convention and the inclusive-bound rule.
+
 **Whole-series cancellation** is clipped at `now` -- occurrences that already
 happened still render (the cancellation is worth seeing), later ones are never
 generated. Without this the series would project struck-through chips into every

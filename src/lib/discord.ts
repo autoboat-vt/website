@@ -89,6 +89,13 @@ export interface CalendarEvent {
      * array.
      */
     cancelledDates: string[];
+    /**
+     * Last day of the series (`YYYY-MM-DD`) from the description's `Stop-On:`
+     * convention, or null for a one-off or an unbounded series. The bound is
+     * already present in `recurrenceRule` as `UNTIL`; this field is for display
+     * and for prefilling an edit.
+     */
+    stopOn?: string | null;
 }
 
 /** A concrete instance of a CalendarEvent within a specific time window. */
@@ -518,6 +525,13 @@ export function expandRecurrences(
  * "every weekday" special case) and stays in sync with the expansion logic
  * above rather than duplicating a translation table here. Its lowercase
  * sentence is capitalized for display; the rule's punctuation is left alone.
+ *
+ * WARNING: A `Stop-On` bound is reworded here. The rule's UNTIL is the instant
+ * of local midnight AFTER the named day, which is what makes the convention
+ * inclusive, but `toText()` renders that instant in UTC -- so a series stopping
+ * on Dec 9 read "until December 10". When `stopOn` is present, the rule's own
+ * "until ..." tail is replaced with "through <named day>", which is the date
+ * the officer actually chose.
  */
 export function describeRecurrence(event: CalendarEvent): string | null {
     if (!event.isRecurring || !event.recurrenceRule) return null;
@@ -527,12 +541,37 @@ export function describeRecurrence(event: CalendarEvent): string | null {
     if (!/^FREQ=/i.test(event.recurrenceRule)) return null;
     try {
         const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart: new Date(event.start) });
-        const text = rule.toText().trim();
+        let text = rule.toText().trim();
         if (!text) return null;
+        const stopOn = formatCalendarDate(event.stopOn);
+        if (stopOn) {
+            text = `${text.replace(/\s+until\s+[^,]+(?:,\s*\d{4})?$/i, "")} through ${stopOn}`;
+        }
         return text.charAt(0).toUpperCase() + text.slice(1);
     } catch {
         // Same posture as expandRecurrences: an unparseable rule degrades to
         // "no description" rather than surfacing an error to the user.
         return null;
     }
+}
+
+/**
+ * Format a `YYYY-MM-DD` as "December 9, 2026" for display, or null.
+ *
+ * Built in UTC on purpose: the date is already a local calendar date, so
+ * formatting it in the viewer's zone would shift it by a day for anyone west
+ * of the team.
+ */
+export function formatCalendarDate(isoDate: string | null | undefined): string | null {
+    if (!isoDate) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+    if (!match) return null;
+    const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    if (Number.isNaN(date.getTime())) return null;
+    return new Intl.DateTimeFormat("en-US", {
+        timeZone: "UTC",
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+    }).format(date);
 }

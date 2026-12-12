@@ -616,6 +616,57 @@ The per-occurrence consumer split (the JSON route emits `cancelledDates`, the
 website renders the occurrence flagged, the feed omits it via `EXDATE`) is
 documented in `calendar.instructions.md` under "Client-side recurrence expansion".
 
+## Stop-On (in-description series end)
+
+Discord **will not accept a recurrence end date**. The rule object's `end` and
+`count` are both documented as "Cannot be set externally currently", and there is
+no other field that means "stop after May". A series created from the website can
+therefore only be bounded by writing the last day somewhere the read path can see
+it, which is the description.
+
+```
+Location: **Lavery Hall 335**
+Stop-On: 2026-12-09
+```
+
+WARNING: **"Stop-On" is INCLUSIVE.** A meeting on the named day still happens.
+The date is a LOCAL calendar date (`TEAM_TIMEZONE` = `America/New_York` in
+`worker/src/stopOn.ts`), and the Worker converts it to an RRULE `UNTIL` at
+**1 ms before local midnight following that day**. That is what makes an evening
+meeting on the named date fall inside the rule while the next week's does not.
+Do not "simplify" the bound to the date's own midnight -- the last meeting would
+silently disappear.
+
+The path is:
+
+| Stage | Code | What happens |
+| --- | --- | --- |
+| Create | `eventCreate.ts` | `stopOn` (`YYYY-MM-DD`) is validated (real date, requires `recurrence`, not before the start date in team-local terms) and appended to the description via `withStopOnLine`. The recurrence rule is NOT given an `end`. |
+| Read | `events.ts` `toCalendarEvent` | `parseStopOnBound` turns the note into an `UNTIL`, and `withUntil` attaches it to the converted RRULE body. `stopOn` is exposed on the `CalendarEvent` so the UI can name the chosen date. |
+| Note removal | `stripStopOnNote` | The `Stop-On:` line is stripped from the description, exactly like a `Cancelled:` note. |
+| Consumers | `expandRecurrences` / `ics.ts` | Nothing extra -- both already honour `UNTIL`. |
+
+Label accepted: `Stop on` / `Stops on` / `Stop-On` / `Repeat until`, case
+insensitive, `:` `-` or a dash. A bare date with no label is ignored, so prose
+mentioning a date never truncates a series. The LATEST date wins if several are
+written. Impossible dates (Feb 30, month 13) are ignored rather than throwing.
+The year may be omitted; it comes from the event's own start year.
+
+WARNING: `stopOn` is **absent, not null**, on an unbounded event. The archive
+channel stores `canonicalRecord(event)` and diffs it every reconcile, so a
+`stopOn: null` key on every record would rewrite every archived message once
+after deploy. Keep the spread (`...(bounded ? { stopOn } : {})`) and keep
+`renderYaml`'s `typeof event.stopOn === "string"` guard.
+
+WARNING: `withUntil` leaves a rule that ALREADY carries `UNTIL` alone. Discord's
+own `end` is the server's statement about the series, and a description line must
+never extend it.
+
+`describeRecurrence` (client) replaces rrule's own "until ..." tail with
+"through <named day>" when `stopOn` is present. Without that the modal reads
+"until December 10" for a series the officer stopped on December 9 -- the UNTIL
+instant is the following UTC day by construction.
+
 ## Creating events from the website (officers only)
 
 Officers can add events without opening Discord. The `Add event` control

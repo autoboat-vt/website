@@ -592,6 +592,46 @@ describe("POST /manage/events -- creation", () => {
         expect(create?.headers.get("X-Audit-Log-Reason")).toBeTruthy();
     });
 
+    it("carries a Stop-On date through to the Discord description", async () => {
+        // The whole point of the convention: Discord refuses a recurrence end,
+        // so the bound has to travel in the description and come back as UNTIL.
+        const stopOnDate = new Date(Date.now() + 400 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const token = await officerToken();
+        const calls = stubDiscord([
+            { match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } },
+        ]);
+        const { res } = await call("/manage/events", "POST", {
+            body: {
+                ...validBody,
+                recurrence: { frequency: "WEEKLY", byWeekday: [3] },
+                // FUTURE is a year out, so the bound must be later still.
+                stopOn: stopOnDate,
+            },
+            token,
+        });
+        expect(res.status).toBe(201);
+
+        const create = calls.find((c) => c.url.includes("/scheduled-events"));
+        const sent = JSON.parse(create?.body ?? "{}");
+        expect(sent.description).toBe(`Stop-On: ${stopOnDate}`);
+        // NOT smuggled into the rule, which Discord would reject.
+        expect(sent.recurrence_rule).not.toHaveProperty("end");
+        expect(sent.recurrence_rule).not.toHaveProperty("count");
+    });
+
+    it("rejects a Stop-On date with no recurrence and never calls Discord", async () => {
+        const token = await officerToken();
+        const calls = stubDiscord([
+            { match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } },
+        ]);
+        const { res } = await call("/manage/events", "POST", {
+            body: { ...validBody, stopOn: FUTURE.slice(0, 10) },
+            token,
+        });
+        expect(res.status).toBe(400);
+        expect(calls).toHaveLength(0);
+    });
+
     it("reports officerOnly when the event lands in the officer channel", async () => {
         const token = await officerToken();
         stubDiscord([

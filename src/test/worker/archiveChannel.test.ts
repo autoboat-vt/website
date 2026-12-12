@@ -69,6 +69,29 @@ describe("message format", () => {
         expect(canonicalRecord(a)).toBe(canonicalRecord(b));
     });
 
+    it("keeps stopOn through a round trip", () => {
+        const original = event({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        const parsed = parseArchiveMessage(message("m1", renderArchiveMessage(original)));
+        expect(parsed?.event.stopOn).toBe("2026-12-09");
+        expect(parsed?.event.recurrenceRule).toBe(original.recurrenceRule);
+    });
+
+    it("shows the stop-on date in the YAML display block", () => {
+        const yaml = renderYaml(event({ stopOn: "2026-12-09" }));
+        expect(yaml).toContain('stopOn: "2026-12-09"');
+    });
+
+    it("omits the stop-on line entirely for an unbounded event", () => {
+        // The key is absent (not null) so an existing archived record is
+        // byte-identical after this change and is not rewritten.
+        expect(renderYaml(event())).not.toContain("stopOn");
+        expect(canonicalRecord(event())).not.toContain("stopOn");
+    });
+
     it("keeps cancelledDates through a round trip", () => {
         const original = event({ cancelledDates: ["2026-12-07", "2026-12-14"] });
         const parsed = parseArchiveMessage(message("m1", renderArchiveMessage(original)));

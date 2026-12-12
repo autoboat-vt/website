@@ -755,6 +755,20 @@ Pulaski County High School is coming to tour the Ware Lab and we need a few volu
             expect(describeRecurrence(recurring("FREQ=WEEKLY"))).toBe("Every week");
         });
 
+        it("names the stop-on date the officer chose, not the next UTC day", () => {
+            // The rule's UNTIL is the instant local midnight AFTER Dec 9 (Dec 10
+            // 04:59:59Z), so rrule's own wording would say "until December 10".
+            // The convention is inclusive, so the modal must say Dec 9.
+            const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+            event.stopOn = "2026-12-09";
+            expect(describeRecurrence(event)).toBe("Every week on Wednesday through December 9, 2026");
+        });
+
+        it("keeps rrule's wording when there is no stop-on date", () => {
+            const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+            expect(describeRecurrence(event)).toContain("until December 10, 2026");
+        });
+
         it("capitalizes only the first letter", () => {
             const text = describeRecurrence(recurring("FREQ=DAILY;INTERVAL=1;BYDAY=SA,SU"));
             // rrule's own phrasing is lowercase-first with capitalized weekday

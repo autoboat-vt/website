@@ -143,6 +143,10 @@ export function renderYaml(event: CalendarEvent): string {
         lines.push("cancelledDates:");
         for (const date of event.cancelledDates) lines.push(`  - ${yamlString(date)}`);
     }
+    // Display-only, and only when a bound exists: an unbounded event has no
+    // such property (see the note on `CalendarEvent.stopOn`), and a legacy
+    // archived record has no such property either.
+    if (typeof event.stopOn === "string") lines.push(`stopOn: ${yamlString(event.stopOn)}`);
     return lines.join("\n");
 }
 

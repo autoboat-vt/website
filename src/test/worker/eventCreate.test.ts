@@ -341,3 +341,53 @@ describe("validateCreateEvent -- recurrence integration", () => {
         });
     });
 });
+
+describe("validateCreateEvent -- stop-on", () => {
+    const WEEKLY = { frequency: "WEEKLY", byWeekday: [3] };
+
+    it("writes the last day into the description as a Stop-On line", () => {
+        // Discord rejects a recurrence `end`, so the description is the only
+        // field that can carry it; the normalizer turns this into RRULE UNTIL.
+        const value = expectOk(create({ recurrence: WEEKLY, stopOn: "2026-12-09" }));
+        expect(value.body.description).toBe("Stop-On: 2026-12-09");
+        // It must NOT be smuggled into the rule, which Discord would refuse.
+        expect(value.body.recurrence_rule).not.toHaveProperty("end");
+    });
+
+    it("keeps the user's description and appends the note", () => {
+        const value = expectOk(create({ recurrence: WEEKLY, description: "Bring laptops.", stopOn: "2026-12-09" }));
+        expect(value.body.description).toBe("Bring laptops.\n\nStop-On: 2026-12-09");
+    });
+
+    it("places the note after the Location line", () => {
+        const value = expectOk(create({ recurrence: WEEKLY, location: "Lavery 335", stopOn: "2026-12-09" }));
+        expect(value.body.description).toBe("Location: Lavery 335\n\nStop-On: 2026-12-09");
+    });
+
+    it("rejects a stop-on without a recurrence", () => {
+        expect(create({ stopOn: "2026-12-09" })).toEqual({
+            ok: false,
+            error: "A repeat end date only applies to a repeating event.",
+        });
+    });
+
+    it("rejects a malformed date", () => {
+        expect(create({ recurrence: WEEKLY, stopOn: "12/09/2026" })).toEqual({
+            ok: false,
+            error: "Repeat end date must be a calendar date.",
+        });
+    });
+
+    it("rejects a stop-on before the start date", () => {
+        // The start instant is 2026-11-05T19:00Z, which is Nov 5 locally.
+        expect(create({ recurrence: WEEKLY, stopOn: "2026-11-04" })).toEqual({
+            ok: false,
+            error: "Repeat end date must not be before the event starts.",
+        });
+    });
+
+    it("accepts a stop-on on the start date itself", () => {
+        // Inclusive means a one-meeting series is legal: it happens once.
+        expectOk(create({ recurrence: WEEKLY, stopOn: "2026-11-05" }));
+    });
+});

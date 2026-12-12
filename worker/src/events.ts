@@ -24,7 +24,8 @@ import {
     isOfficerEvent,
 } from "./audience";
 import { parseCancelledDates, stripCancelledNote } from "./cancellations";
-import { type DiscordRecurrenceRule, formatRecurrenceRule } from "./recurrence";
+import { type DiscordRecurrenceRule, formatRecurrenceRule, withUntil } from "./recurrence";
+import { isoDateInTimeZone, parseStopOnBound, stripStopOnNote, TEAM_TIMEZONE } from "./stopOn";
 
 /** One event in the payload the website consumes. */
 export interface CalendarEvent {
@@ -59,6 +60,22 @@ export interface CalendarEvent {
      * them entirely. Always an array so consumers never have to null-check.
      */
     cancelledDates: string[];
+    /**
+     * Last day of the series (`YYYY-MM-DD`) from the description's `Stop-On:`
+     * convention, or null for a one-off or an unbounded series.
+     *
+     * Informational -- the bound itself is already baked into `recurrenceRule`
+     * as `UNTIL` by the normalizer, so a consumer that only expands the rule
+     * needs nothing from this field. It exists so the UI can say "through
+     * December 9" instead of naming the next UTC day (the UNTIL instant).
+     *
+     * WARNING: Optional, and deliberately ABSENT rather than null on an
+     * unbounded event. The archive channel stores `canonicalRecord(event)` and
+     * diffs it on every reconcile, so adding a `stopOn: null` key to every
+     * record would rewrite every archived message once after deploy. An absent
+     * key on an unbounded event keeps legacy records byte-identical.
+     */
+    stopOn?: string | null;
 }
 
 /** Shape of a Discord Guild Scheduled Event (only the fields we read). */
@@ -106,17 +123,37 @@ export function toCalendarEvent(e: DiscordGuildScheduledEvent): CalendarEvent {
     // string; formatRecurrenceRule() converts it to an RFC 5545 body and
     // returns null for anything unusable. isRecurring is derived from the
     // converted rule, so a rule we cannot express never claims recurs.
-    const rule = formatRecurrenceRule(e.recurrence_rule);
     const start = e.scheduled_start_time;
-    // The description may carry a `Cancelled:` line listing skipped dates.
-    // The event's own start year is the reference for dates written without
-    // one, so parsing does not depend on today's date.
+    // The description may carry `Cancelled:` and `Stop-On:` lines. The event's
+    // own start year is the reference for dates written without one, so parsing
+    // does not depend on today's date.
     const startYear = new Date(start).getUTCFullYear();
-    const cancelledDates = parseCancelledDates(e.description, Number.isNaN(startYear) ? null : startYear);
-    // Strip the note from the description: the dates are surfaced as chips on
-    // the calendar, so leaving the raw line in would render them twice and
-    // leak the convention into the modal body.
-    const description = stripCancelledNote(e.description ?? null);
+    const referenceYear = Number.isNaN(startYear) ? null : startYear;
+    const cancelledDates = parseCancelledDates(e.description, referenceYear);
+    // WARNING: A stop-on date is a LOCAL wall-clock date, so it is only
+    // comparable to the event's start once that instant is read in the team's
+    // zone. An evening meeting in Virginia is the NEXT day in UTC, and a
+    // "Stop-On: <its own date>" would otherwise look like a date before the
+    // start.
+    const startDate = isoDateInTimeZone(new Date(start), TEAM_TIMEZONE);
+    const formatted = formatRecurrenceRule(e.recurrence_rule);
+    // A rule Discord already bounded keeps ITS end -- the description must not
+    // extend or contradict the server's statement. Skipping the note entirely
+    // (rather than only skipping the UNTIL) also keeps `stopOn` from claiming a
+    // date the rule does not honour, which would make the modal say "through
+    // June" for a series that stops in November.
+    const unbounded = formatted !== null && !/;UNTIL=/i.test(formatted);
+    const parsed = unbounded ? parseStopOnBound(e.description, referenceYear, TEAM_TIMEZONE) : null;
+    const bound = parsed && (startDate === null || parsed.date >= startDate) ? parsed : null;
+    // WARNING: The bound goes into the RULE, not into a separate field the
+    // consumers would each have to remember to apply. Both the month grid and
+    // the .ics feed already understand UNTIL, so attaching it here is what makes
+    // the series actually stop for subscribers and visitors alike.
+    const rule = withUntil(formatted, bound ? bound.until : null);
+    // Strip both note lines from the description: the dates are surfaced as
+    // chips/Repeat text on the calendar, so leaving the raw lines in would
+    // render the conventions verbatim to visitors.
+    const description = stripStopOnNote(stripCancelledNote(e.description ?? null));
     return {
         id: e.id,
         name: e.name,
@@ -130,6 +167,7 @@ export function toCalendarEvent(e: DiscordGuildScheduledEvent): CalendarEvent {
         image: buildCdnImageUrl(e),
         recurrenceRule: rule,
         cancelledDates,
+        ...(bound ? { stopOn: bound.date } : {}),
         channelId: e.channel_id ?? null,
         // Provisionally public. `normalizeEvents` reclassifies against the
         // channel list; a caller that uses this directly gets the fail-open

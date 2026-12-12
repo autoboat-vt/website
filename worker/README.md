@@ -121,6 +121,29 @@ browser                      Worker                        Discord
   |<--- { deleted } -------------|                              |
 ```
 
+### Ending a repeating series (`Stop-On`)
+
+Discord does not accept a recurrence end date from an application -- the rule
+object's `end` and `count` are documented as "cannot be set externally". The
+create form therefore sends a plain calendar date, `stopOn: "2026-12-09"`, and
+the Worker writes it into the event description:
+
+```
+Location: **Lavery Hall 335**
+Stop-On: 2026-12-09
+```
+
+The date is INCLUSIVE: a meeting on December 9th still happens. On the read path
+`worker/src/stopOn.ts` turns it into an RRULE `UNTIL` at the end of that day in
+`America/New_York`, so both the website's month grid and the `.ics` feed stop the
+series at the right occurrence. The line is stripped from the description before
+it is served, like a `Cancelled:` note. See
+`.github/instructions/discord-events.instructions.md` for the full rules.
+
+To stop a series by hand in Discord, edit the description and add a
+`Stop-On: <date>` line; no redeploy is needed (the cache refreshes on its TTL,
+and the archive reconcile follows).
+
 ### Why only officers
 
 Events are created with the **bot's** token, so Discord enforces the bot's

@@ -327,6 +327,11 @@ export interface CreateEventInput {
         byMonth?: number[];
         byMonthDay?: number[];
     } | null;
+    /**
+     * Last day of the series, as a local calendar date (`YYYY-MM-DD`).
+     * INCLUSIVE -- an event on that date still happens. Requires `recurrence`.
+     */
+    stopOn?: string | null;
 }
 
 /** The created event as the Worker normalizes it, plus its resolved audience. */

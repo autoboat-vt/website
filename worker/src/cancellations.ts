@@ -136,22 +136,19 @@ export function parseCancelledDates(description: string | null | undefined, refe
 }
 
 /**
- * Remove `Cancelled:` note lines from a description, returning null when
- * nothing meaningful remains.
+ * Remove every line matching a note label, returning null when nothing
+ * meaningful remains.
  *
- * The dates are surfaced as cancelled chips on the calendar, so the raw note
- * line is redundant (and reads as noise) in the modal body. Only *labelled*
- * lines are removed -- the same `LABEL_RE` the parser uses, so the two can
- * never disagree about what counts as a note.
- *
- * Mirrors `extractLocationFromDescription`'s tidying: collapse the blank-line
- * runs and stray whitespace left behind by the removal.
+ * Shared by the `Cancelled:` and `Stop-On:` conventions so both strip notes
+ * with identical tidying: collapse the blank-line runs and stray whitespace
+ * left behind by the removal.
  */
-export function stripCancelledNote(description: string | null | undefined): string | null {
+export function stripNoteLines(description: string | null | undefined, labelRe: RegExp): string | null {
     if (!description) return null;
 
-    const kept = description.split(/\r?\n/).filter((line) => !LABEL_RE.test(line));
-    if (kept.length === description.split(/\r?\n/).length) return description;
+    const lines = description.split(/\r?\n/);
+    const kept = lines.filter((line) => !labelRe.test(line));
+    if (kept.length === lines.length) return description;
 
     // Collapse any blank-line runs the removal left behind, plus stranded
     // spaces before punctuation on the now-adjacent lines.
@@ -162,6 +159,19 @@ export function stripCancelledNote(description: string | null | undefined): stri
         .replace(/[ \t]{2,}/g, " ")
         .trim();
     return cleaned || null;
+}
+
+/**
+ * Remove `Cancelled:` note lines from a description, returning null when
+ * nothing meaningful remains.
+ *
+ * The dates are surfaced as cancelled chips on the calendar, so the raw note
+ * line is redundant (and reads as noise) in the modal body. Only *labelled*
+ * lines are removed -- the same `LABEL_RE` the parser uses, so the two can
+ * never disagree about what counts as a note.
+ */
+export function stripCancelledNote(description: string | null | undefined): string | null {
+    return stripNoteLines(description, LABEL_RE);
 }
 
 /**
