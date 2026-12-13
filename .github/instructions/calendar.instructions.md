@@ -501,6 +501,15 @@ stops generating occurrences. Two client-side details do matter:
   back to the rule's `UNTIL` when there is no note, so a hand-bounded series
   still shows an end date. `formatCalendarDate` formats in UTC on purpose,
   since the value is already a local calendar date.
+  WARNING: The cadence and the end date must share ONE element inside the row
+  (`.event-modal__recurrence`). Rendered as two children of
+  `.event-modal__meta-row` they were blockified by its `display: flex` and each
+  picked up the row's `0.5rem` gap, which landed on top of the leading space in
+  `" until ..."` -- the row read "Every week on Wednesday  until December 9,
+  2026" with an odd double gap. `display: inline` on the inner span cannot fix
+  that, because a flex child is always blockified; the wrapper is the fix, and
+  `EventModal.test.tsx` asserts the nesting (not `textContent`, which cannot see
+  a CSS gap).
 - `EventCreator` shows the **Stop on** `<input type="date">` only when the
   repeat select is not "none". It sends `stopOn: "YYYY-MM-DD"`, never a
   timestamp, and the field is cleared on a successful create along with the

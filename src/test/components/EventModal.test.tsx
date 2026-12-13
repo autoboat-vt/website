@@ -145,6 +145,25 @@ describe("officer delete control", () => {
         expect(screen.queryByText(/december 10/i)).not.toBeInTheDocument();
     });
 
+    it("keeps the cadence and the series end in one flex item", () => {
+        const occurrence = makeOccurrence({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        render(<EventModal occurrence={occurrence} onClose={() => {}} />);
+
+        // The cadence and the end date must share ONE element. As siblings of
+        // the flex row they were blockified and each picked up the row's
+        // 0.5rem gap, so the rendered line read "Every week on Wednesday
+        //  until December 9, 2026" and the row looked oddly spaced. textContent
+        // cannot see a gap, so assert the nesting instead.
+        const repeatRow = screen.getByText(/every week on sunday/i).closest(".event-modal__meta-row");
+        const until = screen.getByText(/until December 9, 2026/i);
+        expect(until.parentElement).toBe(repeatRow?.querySelector(".event-modal__recurrence"));
+        expect(until.parentElement).not.toBe(repeatRow);
+    });
+
     it("keeps the date row free of the end date", () => {
         const occurrence = makeOccurrence({
             isRecurring: true,

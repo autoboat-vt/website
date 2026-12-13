@@ -175,8 +175,16 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
                         {recurrence && (
                             <span className="event-modal__meta-row">
                                 <Repeat size={15} className="event-modal__meta-icon" aria-hidden="true" />
-                                {recurrence}
-                                {seriesEnd && <span className="event-modal__until"> until {seriesEnd}</span>}
+                                {/* Cadence and series end are ONE flex item. As
+                                    siblings of the row they were blockified by
+                                    flex and picked up its 0.5rem gap on top of
+                                    the leading space, which rendered as a
+                                    double gap ("Every week on Wednesday  until
+                                    December 9, 2026"). */}
+                                <span className="event-modal__recurrence">
+                                    {recurrence}
+                                    {seriesEnd && <span className="event-modal__until"> until {seriesEnd}</span>}
+                                </span>
                             </span>
                         )}
                         <span className="event-modal__meta-row">

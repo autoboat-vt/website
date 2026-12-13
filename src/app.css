@@ -1643,10 +1643,19 @@
         align-items: center;
         gap: 0.5rem;
     }
+    /* The recurrence row's text: cadence plus the series end, wrapped in ONE
+       span so it stays a single flex item. */
+    .event-modal__recurrence {
+        display: inline;
+    }
     /* The series end, appended to the recurrence row ("Every week on Sunday
        until December 9, 2026"). It shares the row's color -- this reads as part
        of the cadence, not a footnote -- and stays inline so it wraps with the
-       text rather than becoming a second flex item that would centre oddly. */
+       text rather than becoming a separate flex item that would centre oddly.
+       NOTE: it must live inside `.event-modal__recurrence`, never directly in
+       the flex row. Flex blockifies children, so as a sibling the row's 0.5rem
+       gap was added on top of the leading space in " until ..." and the modal
+       read "Every week on Wednesday  until December 9, 2026". */
     .event-modal__until {
         display: inline;
     }
