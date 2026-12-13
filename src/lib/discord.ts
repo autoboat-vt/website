@@ -22,6 +22,8 @@
  */
 
 import { rrulestr } from "rrule";
+import { stripCancelledNote } from "../../worker/src/cancellations";
+import { stripStopOnNote } from "../../worker/src/stopOn";
 
 /**
  * Base URL of the Discord-events Worker. Override per-environment with
@@ -64,6 +66,16 @@ export interface CalendarEvent {
     image: string | null;
     /** RFC 5545 RRULE body (without the leading "RRULE:" prefix), or null. */
     recurrenceRule: string | null;
+    /**
+     * The series' ORIGINAL start instant, which is the RRULE's `dtstart`.
+     *
+     * WARNING: NOT the same as `start`. Discord rolls a recurring event's
+     * `scheduled_start_time` forward to the next upcoming occurrence, so
+     * expanding from `start` generates only future meetings and every past one
+     * vanishes. The Worker sends the rule's own anchor here instead. Absent
+     * when it equals `start`.
+     */
+    seriesStart?: string;
     /**
      * Discord voice/stage channel hosting the event, or null for a channel-less
      * event (`EXTERNAL` events are not hosted in a channel).
@@ -249,7 +261,10 @@ function isCalendarEvent(value: unknown): value is CalendarEvent {
         // Tolerate an absent field (older Worker) but reject a wrong-typed
         // one, which would throw during expansion instead of degrading.
         (e.cancelledDates === undefined ||
-            (Array.isArray(e.cancelledDates) && e.cancelledDates.every((d) => typeof d === "string")))
+            (Array.isArray(e.cancelledDates) && e.cancelledDates.every((d) => typeof d === "string"))) &&
+        // Absent on an unadvanced series; a bad value would produce an
+        // invalid dtstart, so a wrong type is rejected rather than trusted.
+        (e.seriesStart === undefined || typeof e.seriesStart === "string")
     );
 }
 
@@ -347,9 +362,19 @@ export async function fetchEvents(signal?: AbortSignal, baseUrl: string = EVENTS
             raw.isRecurring === (raw.recurrenceRule !== null)
                 ? raw
                 : { ...raw, isRecurring: raw.recurrenceRule !== null };
-        if (ev.location != null) return ev;
-        const { location, description } = extractLocationFromDescription(ev.description);
-        return { ...ev, location, description };
+        // WARNING: The description is cleaned on EVERY event, not only when the
+        // location is missing. The Worker strips its own note lines before
+        // serving, but a site deploy can land ahead of a Worker deploy, and the
+        // older Worker sends the raw convention through -- which is how
+        // "Stop-On: ..." ended up rendered in the modal body. Doing it here
+        // makes the page correct against either Worker version, and is a no-op
+        // once the Worker has already stripped them.
+        const cleaned = extractLocationFromDescription(stripStopOnNote(stripCancelledNote(ev.description)));
+        return {
+            ...ev,
+            location: ev.location ?? cleaned.location,
+            description: cleaned.description,
+        };
     });
 }
 
@@ -470,9 +495,15 @@ export function expandRecurrences(
                 // derived from Discord's structured `recurrence_rule` object
                 // (see worker/src/recurrence.ts); rrulestr expects the full
                 // value, so prepend the property name.
-                const rule = rrulestr(`RRULE:${event.recurrenceRule}`, {
-                    dtstart: baseStart,
-                });
+                //
+                // WARNING: dtstart must be the SERIES start, not the event's
+                // start. Discord rolls `scheduled_start_time` forward to the
+                // next occurrence, so anchoring on it would generate only
+                // future meetings and silently erase the series' past from the
+                // grid. The Worker sends the rule's own anchor as `seriesStart`.
+                const seriesStart = event.seriesStart ? new Date(event.seriesStart) : null;
+                const dtstart = seriesStart !== null && !Number.isNaN(seriesStart.getTime()) ? seriesStart : baseStart;
+                const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart });
                 // A cancelled series is a historical record, not a live one.
                 // Discord's CANCELED status is terminal and its RRULE carries
                 // no UNTIL (the rule's `end` is not settable), so expanding it

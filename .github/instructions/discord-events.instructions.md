@@ -132,6 +132,20 @@ then. A recurring event's base `scheduled_start_time` also rolls forward and is
 used as `dtstart`, so past occurrences of a still-live series vanish too unless
 the RRULE re-derives them.
 
+WARNING: **Discord ROLLS a recurring event's `scheduled_start_time` forward**, so
+the event object only ever describes the NEXT meeting. Using it as the RRULE's
+`dtstart` generates future occurrences and nothing else, which is exactly why
+past meetings vanished from the grid and the `.ics` feed even though the archive
+kept every event. The original anchor is `recurrence_rule.start` ("starting time
+of the recurrence interval"), which Discord does not roll. `resolveSeriesStart`
+in `events.ts` takes the EARLIEST of the two -- correct whether or not that field
+ever starts rolling too, since the earlier value can only add history -- and the
+result rides on `CalendarEvent.seriesStart`. It is absent (not null) when the
+two agree, so an unadvanced record is not rewritten. Both `expandRecurrences`
+and `ics.ts` pass `seriesStart` as `dtstart`, and the `.ics` `DTEND` keeps the
+duration measured from the event's OWN `start`/`end` pair, not from the shifted
+anchor.
+
 WARNING: **Retention is UNBOUNDED: every event the Worker has ever seen is kept.**
 The team asked to keep the whole history, so there is no default cutoff.
 `RETENTION_DAYS` is an opt-in escape hatch for age-based pruning, not the
@@ -643,7 +657,7 @@ The path is:
 | --- | --- | --- |
 | Create | `eventCreate.ts` | `stopOn` (`YYYY-MM-DD`) is validated (real date, requires `recurrence`, not before the start date in team-local terms) and appended to the description via `withStopOnLine`. The recurrence rule is NOT given an `end`. |
 | Read | `events.ts` `toCalendarEvent` | `parseStopOnBound` turns the note into an `UNTIL`, and `withUntil` attaches it to the converted RRULE body. `stopOn` is exposed on the `CalendarEvent` so the UI can name the chosen date. |
-| Note removal | `stripStopOnNote` | The `Stop-On:` line is stripped from the description, exactly like a `Cancelled:` note. |
+| Note removal | `stripStopOnNote` | The `Stop-On:` line is stripped from the description, exactly like a `Cancelled:` note. `src/lib/discord.ts` (`fetchEvents`) ALSO runs both strippers on every event, so a site deploy that lands ahead of a Worker deploy still renders a clean body. |
 | Consumers | `expandRecurrences` / `ics.ts` | Nothing extra -- both already honour `UNTIL`. |
 
 Label accepted: `Stop on` / `Stops on` / `Stop-On` / `Repeat until`, case
@@ -666,6 +680,27 @@ never extend it.
 "through <named day>" when `stopOn` is present. Without that the modal reads
 "until December 10" for a series the officer stopped on December 9 -- the UNTIL
 instant is the following UTC day by construction.
+
+## Login callback URL length (the 274-character edge limit)
+
+WARNING: **The site's edge returns a plain Apache 403 for any URL longer than 274
+characters**, measured on the FULL absolute URL and independent of path or
+parameter layout (verified against production by bisecting the length). The OAuth
+callback is `https://autoboat.aoe.vt.edu/calendar/?code=...&state=...&iss=...`, so
+an oversized `state` breaks every login with "403 Forbidden" and the SPA never
+boots to handle `?code=`.
+
+The state payload is therefore **compact on purpose**: single-letter keys (`n`,
+`e`, `p`, `r`), a 16-character random nonce instead of a 36-character UUID, and
+the return path stored as an **index into `RETURN_PATH_ALLOWLIST`** rather than
+the path string. That is 118 characters today; the earlier verbose form was 186
+and put the callback at ~296. Do not "clarify" those keys back into words.
+
+`redirectUriFitsCallbackLimit` guards `/manage/auth/url`, so an over-long
+`OAUTH_REDIRECT_URI` is refused with an actionable message instead of sending the
+officer through Discord and dropping them on the edge's error page. It is a
+budget, not a measurement: Discord's code length is undocumented, so it allows 64
+characters where real codes are ~30.
 
 ## Creating events from the website (officers only)
 

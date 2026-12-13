@@ -142,6 +142,7 @@ import {
     parseRedirectUris,
     parseTokenResponse,
     parseUser,
+    redirectUriFitsCallbackLimit,
     redirectUriFor,
     resolveReturnPath,
     verifyOAuthStatePayload,
@@ -1614,6 +1615,18 @@ async function handleAuthUrl(env: Env, url: URL): Promise<Response> {
         parseRedirectUris(env.OAUTH_REDIRECT_URI),
         env.OAUTH_REDIRECT_URI as string,
     );
+    // WARNING: A redirect URI too long for the site's edge would send the user
+    // through Discord and then drop them on a bare Apache "403 Forbidden" with
+    // no explanation (the edge rejects any URL over 274 characters). Refuse
+    // here, where the message is actionable, instead of after the round trip.
+    if (!redirectUriFitsCallbackLimit(redirectUri)) {
+        return managementError(
+            env,
+            503,
+            `The login redirect URI is too long for the site's host: ${redirectUri}. ` +
+                "Shorten it in OAUTH_REDIRECT_URI (the site's edge rejects URLs over 274 characters).",
+        );
+    }
     const state = await createOAuthState(secret, new Date(), returnPath);
     return managementJson(
         {

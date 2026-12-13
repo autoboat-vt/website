@@ -16,6 +16,7 @@
  */
 
 import worker from "../../../worker/src/index";
+import { RETURN_PATH_ALLOWLIST } from "../../../worker/src/oauth";
 import { createSession, signPayload } from "../../../worker/src/session";
 
 const SECRET = "test-session-secret";
@@ -392,7 +393,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/gallery/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/gallery/"));
     });
 
     it("refuses an off-site return path, preventing an open redirect", async () => {
@@ -406,7 +407,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/calendar/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/calendar/"));
     });
 
     it("refuses a protocol-relative return path", async () => {
@@ -418,7 +419,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/calendar/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/calendar/"));
     });
 
     it("defaults to the calendar when no return path is given", async () => {
@@ -430,7 +431,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/calendar/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/calendar/"));
     });
 
     it("ignores a tampered return path in the state", async () => {
@@ -438,9 +439,9 @@ describe("auth return path", () => {
         // than redirecting somewhere new.
         const forged = await signPayload(SECRET, {
             n: "x",
-            exp: Math.floor(Date.now() / 1000) + 600,
-            purpose: "oauth-state",
-            ret: "/gallery/",
+            e: Math.floor(Date.now() / 1000) + 600,
+            p: "s",
+            r: RETURN_PATH_ALLOWLIST.indexOf("/gallery/"),
         });
         const tampered = `${forged.slice(0, forged.lastIndexOf("."))}.AAAA`;
         const { res } = await call("/manage/auth/callback", "POST", {

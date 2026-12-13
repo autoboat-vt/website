@@ -342,6 +342,75 @@ describe("discord events client", () => {
         });
     });
 
+    describe("fetchEvents description cleanup", () => {
+        /** A Worker payload carrying the raw in-description conventions. */
+        function payload(description: string, location: string | null = null) {
+            return [
+                {
+                    id: "1",
+                    name: "Electrical Team Meeting",
+                    description,
+                    start: "2026-12-13T16:00:00.000Z",
+                    end: null,
+                    status: "scheduled",
+                    location,
+                    userCount: 1,
+                    isRecurring: true,
+                    image: null,
+                    recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU",
+                    cancelledDates: [],
+                    channelId: "1550592668105441300",
+                },
+            ];
+        }
+
+        it("strips a Stop-On line an older Worker still sends through", async () => {
+            // This is the exact shape production served: the convention reached
+            // the modal body verbatim because the site deployed ahead of the
+            // Worker. The page must be correct against either version.
+            global.fetch = jest.fn(async () => ({
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () =>
+                    payload(
+                        "Location: **Ware Lab**\nStop-On: 2026-12-09\n\nBring your computers and get your Ware Lab badges.",
+                    ),
+            })) as unknown as typeof fetch;
+
+            const [event] = await fetchEvents();
+            expect(event?.description).toBe("Bring your computers and get your Ware Lab badges.");
+            expect(event?.description).not.toContain("Stop-On");
+        });
+
+        it("strips a Cancelled line even when the event already has a location", async () => {
+            // The old code only cleaned the description when `location` was
+            // null, so a Worker-supplied location skipped the cleanup entirely.
+            global.fetch = jest.fn(async () => ({
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () => payload("Agenda: budget\nCancelled: October 11th 2026", "Lavery 335"),
+            })) as unknown as typeof fetch;
+
+            const [event] = await fetchEvents();
+            expect(event?.description).toBe("Agenda: budget");
+            expect(event?.location).toBe("Lavery 335");
+        });
+
+        it("is a no-op once the Worker has already stripped the notes", async () => {
+            global.fetch = jest.fn(async () => ({
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () => payload("Standing sync.", "Lavery 335"),
+            })) as unknown as typeof fetch;
+
+            const [event] = await fetchEvents();
+            expect(event?.description).toBe("Standing sync.");
+        });
+    });
+
     describe("extractLocationFromDescription", () => {
         it("returns nulls for a null or empty description", () => {
             expect(extractLocationFromDescription(null)).toEqual({ location: null, description: null });

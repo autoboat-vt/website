@@ -42,6 +42,27 @@ export interface CalendarEvent {
     /** RFC 5545 RRULE body (without the leading "RRULE:"), or null. */
     recurrenceRule: string | null;
     /**
+     * The series' ORIGINAL start instant (ISO-8601), used as the RRULE's
+     * `dtstart`.
+     *
+     * WARNING: This is NOT the same as `start`, and the difference is load-bearing.
+     * Discord rolls a recurring event's `scheduled_start_time` forward to the
+     * next upcoming occurrence as each one passes -- verified against
+     * production: a weekly Sunday series last reported a start of Dec 13 even
+     * though it had been running since September. `start` is therefore right
+     * for "when is the next meeting", and wrong for "when did the series
+     * begin": expanding an RRULE from a rolled-forward `dtstart` generates only
+     * FUTURE occurrences, so every past meeting silently disappears from the
+     * calendar and the archive cannot help (it stores the same rolled value).
+     * `recurrence_rule.start` keeps the original anchor, so that is what this
+     * field carries.
+     *
+     * Absent when it would equal `start` (a one-off, or a series that has not
+     * advanced yet) so existing records are not rewritten -- same reasoning as
+     * `stopOn`.
+     */
+    seriesStart?: string;
+    /**
      * Discord voice/stage channel hosting the event, or null for a channel-less
      * event. This is the field audience gating keys off: the channel's parent
      * category encodes who is allowed to see the event (see `audience.ts`).
@@ -118,12 +139,48 @@ export function mapStatus(code: number): CalendarEvent["status"] {
     return STATUS_BY_CODE[code] ?? "scheduled";
 }
 
+/**
+ * Where the series actually began, for use as the RRULE's `dtstart`.
+ *
+ * WHY THIS IS NOT `scheduled_start_time`. Discord advances a recurring event's
+ * start to the next upcoming occurrence once each one passes, so the event
+ * object only ever describes the NEXT meeting. Expanding a rule from that
+ * anchor generates future occurrences and nothing else, which is precisely how
+ * past meetings disappeared from the calendar even though the archive keeps
+ * every event it has seen.
+ *
+ * The original anchor is `recurrence_rule.start` ("starting time of the
+ * recurrence interval"), which Discord does not roll. The earliest of the two
+ * values is used so the result is correct whether or not that field ever
+ * starts rolling too: taking the earlier one can only ADD history, never hide
+ * an upcoming meeting, and a rule that genuinely begins later is untouched.
+ *
+ * Returns null when the two agree (a one-off, or a series that has not advanced
+ * yet), so an existing archive record keeps its shape and is not rewritten.
+ */
+export function resolveSeriesStart(
+    eventStart: string,
+    rawRule: DiscordRecurrenceRule | null | undefined,
+): string | null {
+    if (!rawRule) return null;
+    const media: number[] = [eventStart, rawRule.start]
+        .filter((value): value is string => typeof value === "string" && value.length > 0)
+        .map((value) => new Date(value).getTime())
+        .filter((ms) => Number.isFinite(ms));
+    if (media.length === 0) return null;
+    const earliest = media.reduce((a, b) => (a < b ? a : b));
+    if (earliest === new Date(eventStart).getTime()) return null;
+    return new Date(earliest).toISOString();
+}
+
 export function toCalendarEvent(e: DiscordGuildScheduledEvent): CalendarEvent {
     // Discord sends a structured recurrence rule object, not an RRULE
     // string; formatRecurrenceRule() converts it to an RFC 5545 body and
     // returns null for anything unusable. isRecurring is derived from the
     // converted rule, so a rule we cannot express never claims recurs.
     const start = e.scheduled_start_time;
+    // Discord rolls `start` forward, so the RRULE needs its own anchor.
+    const seriesStart = resolveSeriesStart(start, e.recurrence_rule);
     // The description may carry `Cancelled:` and `Stop-On:` lines. The event's
     // own start year is the reference for dates written without one, so parsing
     // does not depend on today's date.
@@ -166,6 +223,9 @@ export function toCalendarEvent(e: DiscordGuildScheduledEvent): CalendarEvent {
         isRecurring: rule !== null,
         image: buildCdnImageUrl(e),
         recurrenceRule: rule,
+        // See `resolveSeriesStart`: present only when the series has advanced,
+        // so an existing archive record keeps its shape.
+        ...(seriesStart !== null ? { seriesStart } : {}),
         cancelledDates,
         ...(bound ? { stopOn: bound.date } : {}),
         channelId: e.channel_id ?? null,

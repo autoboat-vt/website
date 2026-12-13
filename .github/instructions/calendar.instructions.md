@@ -468,6 +468,21 @@ Both get the same treatment (to a reader they mean the same thing) but the modal
 distinguishes them (see "Event detail modal"). The mobile day-cell dots and the
 agenda rows reuse the same helper, so all three surfaces stay in sync.
 
+**The description is cleaned CLIENT-side too.** `fetchEvents` runs
+`stripStopOnNote(stripCancelledNote(...))` over every event's description before
+returning it, and only THEN extracts the `Location:` line. Both strippers are
+imported from `worker/src/` -- they are pure modules with no bindings, so the
+client takes one implementation rather than growing a second regex.
+
+WARNING: This is not redundancy with the Worker's own stripping. The site and the
+Worker deploy separately, and the site can land first; against the older Worker
+the raw `Stop-On: 2026-12-09` line reached the modal body verbatim. Cleaning here
+makes the page correct against either version, and it is a no-op once the Worker
+has already stripped. WARNING: the cleanup runs even when `location` is already
+present -- the earlier code only processed the description when `location` was
+null, which silently skipped it for every event whose location the Worker
+supplied.
+
 **Stop-On (series end).** The end bound is parsed in the Worker and baked into the
 RRULE as `UNTIL`, so `expandRecurrences` needs no special case -- the rule simply
 stops generating occurrences. Two client-side details do matter:

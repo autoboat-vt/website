@@ -40,6 +40,16 @@ export interface IcsEvent {
     /** RFC 5545 RRULE body without the leading `RRULE:` prefix. */
     recurrenceRule: string | null;
     /**
+     * The series' original start instant (the RRULE's `dtstart`), when it
+     * differs from `start`.
+     *
+     * WARNING: Needed because Discord rolls `scheduled_start_time` forward to the
+     * next occurrence. `DTSTART` must stay at the series' beginning or a
+     * subscriber's client generates only future meetings and the feed loses
+     * the history that the whole archive exists to keep.
+     */
+    seriesStart?: string;
+    /**
      * ISO `YYYY-MM-DD` dates whose occurrence is cancelled. Emitted as
      * `EXDATE` so subscribers' calendar apps omit them. Optional: an event
      * with no cancellations may omit the field entirely.
@@ -142,12 +152,21 @@ function textProp(name: string, value: string): string {
 }
 
 function buildEvent(event: IcsEvent, options: IcsOptions, now: Date): string[] {
-    const start = new Date(event.start);
-    if (Number.isNaN(start.getTime())) return []; // Skip unparseable events.
+    const eventStart = new Date(event.start);
+    if (Number.isNaN(eventStart.getTime())) return []; // Skip unparseable events.
+    // See the note on `IcsEvent.seriesStart`: DTSTART anchors the RRULE, so a
+    // rolled-forward event start would drop every past occurrence.
+    const seriesStart = event.seriesStart ? new Date(event.seriesStart) : null;
+    const start =
+        event.isRecurring && seriesStart !== null && !Number.isNaN(seriesStart.getTime()) ? seriesStart : eventStart;
 
+    // WARNING: The duration comes from the event's OWN start/end pair. `start` may
+    // be the earlier series anchor, and measuring the end against that would
+    // stretch one meeting's length across the whole history.
     const rawEnd = event.end ? new Date(event.end) : null;
-    const hasUsableEnd = rawEnd !== null && !Number.isNaN(rawEnd.getTime()) && rawEnd.getTime() > start.getTime();
-    const end = hasUsableEnd && rawEnd ? rawEnd : new Date(start.getTime() + DEFAULT_DURATION_MS);
+    const hasUsableEnd = rawEnd !== null && !Number.isNaN(rawEnd.getTime()) && rawEnd.getTime() > eventStart.getTime();
+    const durationMs = hasUsableEnd && rawEnd ? rawEnd.getTime() - eventStart.getTime() : DEFAULT_DURATION_MS;
+    const end = new Date(start.getTime() + durationMs);
 
     // UID is stable per Discord event so a client updating an existing
     // subscription rewrites the event in place instead of duplicating it.

@@ -390,9 +390,9 @@ describe("POST /manage/auth/callback", () => {
     it("rejects an expired state", async () => {
         // Mint a state that expired an hour ago.
         const expired = await signPayload(SECRET, {
-            purpose: "oauth-state",
+            p: "s",
             n: "x",
-            exp: Math.floor(Date.now() / 1000) - 3600,
+            e: Math.floor(Date.now() / 1000) - 3600,
         });
         const { res } = await call("/manage/auth/callback", "POST", { body: { code: "the-code", state: expired } });
         expect(res.status).toBe(400);

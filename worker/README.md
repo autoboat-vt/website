@@ -121,6 +121,25 @@ browser                      Worker                        Discord
   |<--- { deleted } -------------|                              |
 ```
 
+### Past events and rolling start times
+
+Discord advances a recurring event's `scheduled_start_time` to the next upcoming
+occurrence, so the event object only describes the NEXT meeting. The series'
+original anchor is `recurrence_rule.start`; the Worker ships the earlier of the
+two as `seriesStart` and both consumers use it as the RRULE's `dtstart`. Without
+that, expanding the rule generates only future occurrences and every past meeting
+disappears -- which is a rendering bug, not a retention one, so the archive
+cannot compensate. If past events are missing again, check `seriesStart` first.
+
+### The login callback is length-limited
+
+The site's edge rejects any URL over 274 characters with a plain 403, and the
+OAuth callback carries `?code=...&state=...&iss=...`. The signed state is
+intentionally compact (short keys, allowlist index) to stay under it, and
+`/manage/auth/url` refuses a redirect URI that cannot fit. A verbose state is
+what made every sign-in land on "403 Forbidden". See
+`.github/instructions/discord-events.instructions.md`.
+
 ### Ending a repeating series (`Stop-On`)
 
 Discord does not accept a recurrence end date from an application -- the rule

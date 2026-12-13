@@ -1,7 +1,9 @@
 import { rrulestr } from "rrule";
 import { type DiscordGuildScheduledEvent, normalizeEvents } from "../../../worker/src/events";
 import { buildCalendar } from "../../../worker/src/ics";
-import { type CalendarEvent, describeRecurrence } from "../../lib/discord";
+import { type CalendarEvent, describeRecurrence, expandRecurrences } from "../../lib/discord";
+
+type ClientEvent = CalendarEvent;
 
 /**
  * Integration tests for the full Discord-payload -> calendar-feed path.
@@ -376,6 +378,89 @@ describe("Discord payload -> .ics feed", () => {
                 .map((d) => d.toISOString().slice(0, 10));
             expect(generated).toContain("2026-10-13");
             expect(event?.cancelledDates).toContain("2026-10-13");
+        });
+    });
+
+    // Discord ROLLS a recurring event's scheduled_start_time forward to the
+    // next occurrence once each one passes; the rule's own `start` keeps the
+    // series' original anchor. Expanding from the rolled start generates only
+    // future meetings, which is why past events vanished from the calendar.
+    describe("rolling start times (past occurrences)", () => {
+        const rolledSunday = (extra: Partial<DiscordGuildScheduledEvent> = {}) =>
+            discordEvent({
+                description: null,
+                name: "Electrical Team Meeting",
+                scheduled_start_time: "2026-12-13T16:00:00.000Z",
+                scheduled_end_time: "2026-12-13T17:00:00.000Z",
+                recurrence_rule: {
+                    // The original series anchor, months before the reported start.
+                    start: "2026-09-13T16:00:00.000Z",
+                    frequency: 2,
+                    interval: 1,
+                    by_weekday: [6], // SUNDAY
+                },
+                ...extra,
+            });
+
+        it("keeps the series anchor as seriesStart", () => {
+            const [event] = normalizeEvents([rolledSunday()]);
+            expect(event?.start).toBe("2026-12-13T16:00:00.000Z");
+            expect(event?.seriesStart).toBe("2026-09-13T16:00:00.000Z");
+        });
+
+        it("omits seriesStart when the rule has not advanced", () => {
+            const [event] = normalizeEvents([
+                discordEvent({
+                    scheduled_start_time: "2026-09-13T16:00:00.000Z",
+                    recurrence_rule: {
+                        start: "2026-09-13T16:00:00.000Z",
+                        frequency: 2,
+                        interval: 1,
+                        by_weekday: [6],
+                    },
+                }),
+            ]);
+            // Absent (not equal) so an unadvanced record is not rewritten.
+            expect(event).not.toHaveProperty("seriesStart");
+        });
+
+        it("generates past occurrences from the series anchor, not the rolled start", () => {
+            const [event] = normalizeEvents([rolledSunday()]);
+            const rule = rrulestr(`RRULE:${event?.recurrenceRule}`, {
+                dtstart: new Date(event?.seriesStart as string),
+            });
+            const november = rule
+                .between(new Date("2026-11-01T00:00:00Z"), new Date("2026-11-30T00:00:00Z"), true)
+                .map((d) => d.toISOString().slice(0, 10));
+            // Five Sundays in November 2026 (Nov 29 included).
+            expect(november).toEqual(["2026-11-01", "2026-11-08", "2026-11-15", "2026-11-22", "2026-11-29"]);
+        });
+
+        it("shows past occurrences on the grid through expandRecurrences", () => {
+            const [event] = normalizeEvents([rolledSunday()]);
+            // The ClientEvent shape is structurally compatible; only the
+            // optional seriesStart matters to the expansion.
+            const occurrences = expandRecurrences(
+                [event as unknown as ClientEvent],
+                new Date("2026-11-01T00:00:00Z"),
+                new Date("2026-11-30T00:00:00Z"),
+            );
+            expect(occurrences.map((o) => o.start.toISOString().slice(0, 10))).toEqual([
+                "2026-11-01",
+                "2026-11-08",
+                "2026-11-15",
+                "2026-11-22",
+                "2026-11-29",
+            ]);
+        });
+
+        it("anchors the .ics DTSTART at the series start", () => {
+            const lines = feedFrom([rolledSunday()]);
+            // Clients expand the RRULE themselves, so DTSTART has to be the
+            // series' beginning or the feed loses its history too.
+            expect(lines).toContain("DTSTART:20260913T160000Z");
+            expect(lines).toContain("DTEND:20260913T170000Z");
+            expect(lines).toContain("RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=SU");
         });
     });
 

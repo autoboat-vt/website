@@ -80,6 +80,19 @@ describe("message format", () => {
         expect(parsed?.event.recurrenceRule).toBe(original.recurrenceRule);
     });
 
+    it("keeps seriesStart through a round trip", () => {
+        // The archive is the authority, so the RRULE anchor must survive it --
+        // otherwise a reconcilled record loses the ability to expand history.
+        const original = event({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU",
+            seriesStart: "2026-09-13T16:00:00.000Z",
+        });
+        const parsed = parseArchiveMessage(message("m1", renderArchiveMessage(original)));
+        expect(parsed?.event.seriesStart).toBe("2026-09-13T16:00:00.000Z");
+        expect(canonicalRecord(parsed?.event as CalendarEvent)).toBe(canonicalRecord(original));
+    });
+
     it("shows the stop-on date in the YAML display block", () => {
         const yaml = renderYaml(event({ stopOn: "2026-12-09" }));
         expect(yaml).toContain('stopOn: "2026-12-09"');
