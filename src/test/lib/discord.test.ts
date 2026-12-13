@@ -3,6 +3,7 @@ import {
     DISCORD_GUILD_ID,
     DiscordError,
     describeRecurrence,
+    describeSeriesEnd,
     discordEventUrl,
     EVENTS_ICS_URL,
     EVENTS_URL,
@@ -824,18 +825,38 @@ Pulaski County High School is coming to tour the Ware Lab and we need a few volu
             expect(describeRecurrence(recurring("FREQ=WEEKLY"))).toBe("Every week");
         });
 
-        it("names the stop-on date the officer chose, not the next UTC day", () => {
-            // The rule's UNTIL is the instant local midnight AFTER Dec 9 (Dec 10
-            // 04:59:59Z), so rrule's own wording would say "until December 10".
-            // The convention is inclusive, so the modal must say Dec 9.
+        it("describes the cadence without an end date", () => {
+            // The bound has its own home: `describeSeriesEnd` feeds the modal's
+            // DATE row, and leaving rrule's UTC tail here would contradict it
+            // ("until December 10" next to "until December 9").
             const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
             event.stopOn = "2026-12-09";
-            expect(describeRecurrence(event)).toBe("Every week on Wednesday through December 9, 2026");
+            expect(describeRecurrence(event)).toBe("Every week on Wednesday");
         });
 
-        it("keeps rrule's wording when there is no stop-on date", () => {
+        it("drops a hand-written UNTIL from the cadence line too", () => {
             const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
-            expect(describeRecurrence(event)).toContain("until December 10, 2026");
+            expect(describeRecurrence(event)).toBe("Every week on Wednesday");
+        });
+
+        describe("describeSeriesEnd", () => {
+            it("prefers the stop-on note, which is the inclusive local date", () => {
+                // UNTIL is the instant local midnight AFTER Dec 9, so deriving
+                // the date from it would claim a day the officer did not pick.
+                const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+                event.stopOn = "2026-12-09";
+                expect(describeSeriesEnd(event)).toBe("December 9, 2026");
+            });
+
+            it("falls back to a rule bounded some other way", () => {
+                const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+                expect(describeSeriesEnd(event)).toBe("December 10, 2026");
+            });
+
+            it("returns null for an unbounded or one-off event", () => {
+                expect(describeSeriesEnd(recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE"))).toBeNull();
+                expect(describeSeriesEnd(recurring(null, false))).toBeNull();
+            });
         });
 
         it("capitalizes only the first letter", () => {

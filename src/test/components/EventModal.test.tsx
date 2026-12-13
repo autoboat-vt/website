@@ -130,6 +130,45 @@ describe("officer delete control", () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    it("finishes the recurrence row with the series end", () => {
+        const occurrence = makeOccurrence({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        render(<EventModal occurrence={occurrence} onClose={() => {}} />);
+
+        // "Every week on Sunday until December 9, 2026"
+        const repeatRow = screen.getByText(/every week on sunday/i).closest(".event-modal__meta-row");
+        expect(repeatRow?.textContent).toMatch(/until December 9, 2026/i);
+        // The officer's date, never rrule's UTC rendering of the UNTIL instant.
+        expect(screen.queryByText(/december 10/i)).not.toBeInTheDocument();
+    });
+
+    it("keeps the date row free of the end date", () => {
+        const occurrence = makeOccurrence({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        render(<EventModal occurrence={occurrence} onClose={() => {}} />);
+
+        // The first line answers "when is the next meeting", not "how long does
+        // the series run"; mixing the two made both harder to scan.
+        const timeRow = screen.getByText(/at \d{1,2}:\d{2} [AP]M/i).closest(".event-modal__meta-row");
+        expect(timeRow?.textContent).not.toMatch(/until/i);
+    });
+
+    it("shows no end date for an unbounded series", () => {
+        render(
+            <EventModal
+                occurrence={makeOccurrence({ isRecurring: true, recurrenceRule: "FREQ=WEEKLY;BYDAY=WE" })}
+                onClose={() => {}}
+            />,
+        );
+        expect(screen.queryByText(/until/i)).not.toBeInTheDocument();
+    });
+
     it("warns that a recurring event is deleted in full", () => {
         seedSession();
         render(

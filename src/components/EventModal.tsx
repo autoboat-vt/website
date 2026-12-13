@@ -1,6 +1,6 @@
 import { Ban, CalendarDays, ExternalLink, Loader2, MapPin, Repeat, Trash2, X } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
-import { describeRecurrence, type ExpandedOccurrence, isLocationUrl } from "../lib/discord";
+import { describeRecurrence, describeSeriesEnd, type ExpandedOccurrence, isLocationUrl } from "../lib/discord";
 import { deleteEvent, loadSession, ManageError, type ManageSession } from "../lib/eventManage";
 import EventMap from "./EventMap";
 
@@ -102,6 +102,11 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
 
     const { event, start } = occurrence;
     const recurrence = describeRecurrence(event);
+    // The end date finishes the cadence line ("Every week on Sunday until
+    // December 9, 2026"). It stays on the recurrence row rather than the date
+    // row so the first line is just when the NEXT meeting is, and the second
+    // answers how long the series runs.
+    const seriesEnd = describeSeriesEnd(event);
     // Two independent notions of cancelled: this occurrence alone (from the
     // description's `Cancelled:` note) vs. the whole series (Discord status).
     // Both deserve a notice so the modal never shows a cancelled meeting as
@@ -171,6 +176,7 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
                             <span className="event-modal__meta-row">
                                 <Repeat size={15} className="event-modal__meta-icon" aria-hidden="true" />
                                 {recurrence}
+                                {seriesEnd && <span className="event-modal__until"> until {seriesEnd}</span>}
                             </span>
                         )}
                         <span className="event-modal__meta-row">

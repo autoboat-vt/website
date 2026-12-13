@@ -1643,6 +1643,13 @@
         align-items: center;
         gap: 0.5rem;
     }
+    /* The series end, appended to the recurrence row ("Every week on Sunday
+       until December 9, 2026"). It shares the row's color -- this reads as part
+       of the cadence, not a footnote -- and stays inline so it wraps with the
+       text rather than becoming a second flex item that would centre oddly. */
+    .event-modal__until {
+        display: inline;
+    }
     /* A URL-valued location. Long links (Zoom rooms, Maps pins) must be able
        to wrap rather than overflow the modal, so the anchor is allowed to
        break mid-string. Deliberately inline text rather than a flex row: as

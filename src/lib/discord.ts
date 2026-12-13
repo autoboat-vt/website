@@ -557,12 +557,14 @@ export function expandRecurrences(
  * above rather than duplicating a translation table here. Its lowercase
  * sentence is capitalized for display; the rule's punctuation is left alone.
  *
- * WARNING: A `Stop-On` bound is reworded here. The rule's UNTIL is the instant
- * of local midnight AFTER the named day, which is what makes the convention
- * inclusive, but `toText()` renders that instant in UTC -- so a series stopping
- * on Dec 9 read "until December 10". When `stopOn` is present, the rule's own
- * "until ..." tail is replaced with "through <named day>", which is the date
- * the officer actually chose.
+ * WARNING: The rule's own "until ..." tail is REMOVED here, never reworded. A
+ * `Stop-On` bound is the instant of local midnight AFTER the named day (which
+ * is what makes the convention inclusive), so `toText()` renders it in UTC as
+ * the following day -- "until December 10" for a series that stops on Dec 9.
+ * Rather than argue with that here, the end date is surfaced on the modal's
+ * DATE row ("until December 9, 2026"), where it reads as the answer to "when
+ * does this run to"; this line stays purely about the cadence ("every week on
+ * Wednesday"). `describeSeriesEnd` supplies the date.
  */
 export function describeRecurrence(event: CalendarEvent): string | null {
     if (!event.isRecurring || !event.recurrenceRule) return null;
@@ -572,18 +574,38 @@ export function describeRecurrence(event: CalendarEvent): string | null {
     if (!/^FREQ=/i.test(event.recurrenceRule)) return null;
     try {
         const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart: new Date(event.start) });
-        let text = rule.toText().trim();
+        const text = rule
+            .toText()
+            .trim()
+            .replace(/\s+until\s+.+$/i, "");
         if (!text) return null;
-        const stopOn = formatCalendarDate(event.stopOn);
-        if (stopOn) {
-            text = `${text.replace(/\s+until\s+[^,]+(?:,\s*\d{4})?$/i, "")} through ${stopOn}`;
-        }
         return text.charAt(0).toUpperCase() + text.slice(1);
     } catch {
         // Same posture as expandRecurrences: an unparseable rule degrades to
         // "no description" rather than surfacing an error to the user.
         return null;
     }
+}
+
+/**
+ * The last day of a repeating series, formatted for display, or null.
+ *
+ * WARNING: `stopOn` is the description's `Stop-On:` convention, which is a LOCAL
+ * calendar date and is INCLUSIVE -- a meeting that day still happens. It is
+ * preferred over the rule's `UNTIL` because that instant is the following
+ * local midnight rendered in UTC, so deriving the date from it would claim the
+ * series runs a day longer than the officer chose. A rule bounded some other
+ * way (a hand-written `UNTIL` with no note) still gets a date, read as the
+ * occurrence it actually stops at.
+ */
+export function describeSeriesEnd(event: CalendarEvent): string | null {
+    if (!event.isRecurring) return null;
+    const fromNote = formatCalendarDate(event.stopOn);
+    if (fromNote) return fromNote;
+    if (!event.recurrenceRule || !/^FREQ=/i.test(event.recurrenceRule)) return null;
+    const match = /;UNTIL=(\d{4})(\d{2})(\d{2})T/i.exec(event.recurrenceRule);
+    if (!match) return null;
+    return formatCalendarDate(`${match[1]}-${match[2]}-${match[3]}`);
 }
 
 /**

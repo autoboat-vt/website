@@ -187,12 +187,21 @@ export function toCalendarEvent(e: DiscordGuildScheduledEvent): CalendarEvent {
     const startYear = new Date(start).getUTCFullYear();
     const referenceYear = Number.isNaN(startYear) ? null : startYear;
     const cancelledDates = parseCancelledDates(e.description, referenceYear);
-    // WARNING: A stop-on date is a LOCAL wall-clock date, so it is only
-    // comparable to the event's start once that instant is read in the team's
-    // zone. An evening meeting in Virginia is the NEXT day in UTC, and a
+    // WARNING: A stop-on date is a LOCAL wall-clock date, so it is only comparable
+    // to the series' own start once that instant is read in the team's zone. An
+    // evening meeting in Virginia is the NEXT day in UTC, and a
     // "Stop-On: <its own date>" would otherwise look like a date before the
     // start.
-    const startDate = isoDateInTimeZone(new Date(start), TEAM_TIMEZONE);
+    //
+    // WARNING: It must be compared against the SERIES start, never the rolled
+    // `scheduled_start_time`. Once Discord advances that field past the stop-on
+    // date, comparing against it judges a legitimate bound to be "before the
+    // start" and silently drops it -- which is exactly what happened to
+    // `Software Team Office Hours`: its bound is 2026-12-09 while Discord now
+    // reports a Dec 16 start, so the series kept rendering meetings after the
+    // date the officer chose.
+    const seriesStartMs = new Date(seriesStart ?? start);
+    const startDate = isoDateInTimeZone(seriesStartMs, TEAM_TIMEZONE);
     const formatted = formatRecurrenceRule(e.recurrence_rule);
     // A rule Discord already bounded keeps ITS end -- the description must not
     // extend or contradict the server's statement. Skipping the note entirely
@@ -201,6 +210,10 @@ export function toCalendarEvent(e: DiscordGuildScheduledEvent): CalendarEvent {
     // June" for a series that stops in November.
     const unbounded = formatted !== null && !/;UNTIL=/i.test(formatted);
     const parsed = unbounded ? parseStopOnBound(e.description, referenceYear, TEAM_TIMEZONE) : null;
+    // The bound must not precede the series it bounds. A date before the series
+    // began is a typo (usually a wrong year), and honouring it would erase the
+    // whole series; a date equal to or after the start is legitimate, including
+    // one earlier than the NEXT occurrence.
     const bound = parsed && (startDate === null || parsed.date >= startDate) ? parsed : null;
     // WARNING: The bound goes into the RULE, not into a separate field the
     // consumers would each have to remember to apply. Both the month grid and

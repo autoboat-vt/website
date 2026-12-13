@@ -1,7 +1,7 @@
 import { rrulestr } from "rrule";
 import { type DiscordGuildScheduledEvent, normalizeEvents } from "../../../worker/src/events";
 import { buildCalendar } from "../../../worker/src/ics";
-import { type CalendarEvent, describeRecurrence, expandRecurrences } from "../../lib/discord";
+import { type CalendarEvent, describeRecurrence, describeSeriesEnd, expandRecurrences } from "../../lib/discord";
 
 type ClientEvent = CalendarEvent;
 
@@ -242,10 +242,11 @@ describe("Discord payload -> .ics feed", () => {
                 },
             }),
         ]);
-        // describeRecurrence (client-side) renders this; assert the converted
-        // body is what feeds it.
+        // The cadence line and the end date are separate: the date row reads
+        // the bound, the repeat row stays about the cadence.
         expect(event?.recurrenceRule).toContain("UNTIL=20261103T190000Z");
-        expect(describeRecurrence(event as CalendarEvent)).toContain("until November 3, 2026");
+        expect(describeRecurrence(event as CalendarEvent)).toBe("Every week on Tuesday");
+        expect(describeSeriesEnd(event as CalendarEvent)).toBe("November 3, 2026");
     });
 
     // Discord has no per-occurrence exception mechanism; the team writes
@@ -508,8 +509,9 @@ describe("Discord payload -> .ics feed", () => {
             const [event] = normalizeEvents([weeklyWednesday("Stop-On: 2026-12-09")]);
             expect(event?.stopOn).toBe("2026-12-09");
             // The officer picked Dec 9; the UNTIL instant is Dec 10 UTC. The
-            // description must name the date they chose.
-            expect(describeRecurrence(event as CalendarEvent)).toBe("Every week on Wednesday through December 9, 2026");
+            // modal must name the date they chose, on the date row.
+            expect(describeRecurrence(event as CalendarEvent)).toBe("Every week on Wednesday");
+            expect(describeSeriesEnd(event as CalendarEvent)).toBe("December 9, 2026");
         });
 
         it("strips the note line from the description", () => {
@@ -529,6 +531,29 @@ describe("Discord payload -> .ics feed", () => {
             // ABSENT rather than null: the key is omitted on unbounded events
             // so archived records do not all change shape.
             expect(event).not.toHaveProperty("stopOn");
+        });
+
+        it("keeps a stop-on date that is before the NEXT occurrence", () => {
+            // The regression: Discord rolled this series to Dec 16 while the
+            // bound is Dec 9, so the last real meeting already happened. The
+            // bound is legitimate (it is after the series start) and must be
+            // honoured, or the series keeps rendering meetings after the date
+            // the officer chose.
+            const [event] = normalizeEvents([
+                discordEvent({
+                    description: "Location: **Whittemore Hall, Room 277**\nStop-On: 2026-12-09",
+                    scheduled_start_time: "2026-12-16T22:30:00.000Z",
+                    recurrence_rule: {
+                        start: "2026-11-11T22:30:00.000Z",
+                        frequency: 2,
+                        interval: 1,
+                        by_weekday: [2], // WEDNESDAY
+                    },
+                }),
+            ]);
+            expect(event?.recurrenceRule).toContain("UNTIL=20261210T045959Z");
+            expect(event?.stopOn).toBe("2026-12-09");
+            expect(event?.seriesStart).toBe("2026-11-11T22:30:00.000Z");
         });
 
         it("ignores a stop-on date before the event starts", () => {
@@ -561,7 +586,7 @@ describe("Discord payload -> .ics feed", () => {
             // And the event must not claim the ignored date either, or the
             // modal would say "through June" for a series ending in November.
             expect(event).not.toHaveProperty("stopOn");
-            expect(describeRecurrence(event as CalendarEvent)).toContain("until November 3, 2026");
+            expect(describeSeriesEnd(event as CalendarEvent)).toBe("November 3, 2026");
         });
     });
 });

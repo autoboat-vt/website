@@ -676,10 +676,12 @@ WARNING: `withUntil` leaves a rule that ALREADY carries `UNTIL` alone. Discord's
 own `end` is the server's statement about the series, and a description line must
 never extend it.
 
-`describeRecurrence` (client) replaces rrule's own "until ..." tail with
-"through <named day>" when `stopOn` is present. Without that the modal reads
-"until December 10" for a series the officer stopped on December 9 -- the UNTIL
-instant is the following UTC day by construction.
+On the client, the cadence and the bound are two fields: `describeRecurrence`
+always strips rrule's "until ..." tail, and `describeSeriesEnd` supplies the last
+day (from `stopOn`, falling back to the rule's `UNTIL`). The modal joins them on
+the recurrence row -- "Every week on Wednesday until December 9, 2026". Without
+the split the modal read "until December 10" for a series the officer stopped on
+December 9, because the UNTIL instant is the following UTC day by construction.
 
 ## Login callback URL length (the 274-character edge limit)
 

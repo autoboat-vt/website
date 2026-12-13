@@ -487,11 +487,20 @@ supplied.
 RRULE as `UNTIL`, so `expandRecurrences` needs no special case -- the rule simply
 stops generating occurrences. Two client-side details do matter:
 
-- `describeRecurrence` replaces rrule's "until <date>" tail with
-  "through <named day>" when `event.stopOn` is present. The `UNTIL` instant is
-  local midnight AFTER the chosen day, so rrule's UTC rendering would name the
-  next day. `formatCalendarDate` (same module) does the formatting in UTC on
-  purpose, since the value is already a local calendar date.
+- The end date is a SEPARATE field: `describeRecurrence` returns only the cadence
+  ("Every week on Wednesday") and always strips rrule's own "until ..." tail,
+  while `describeSeriesEnd` returns the last day ("December 9, 2026"). The modal
+  renders them together on the RECURRENCE row, so it reads "Every week on
+  Wednesday until December 9, 2026" -- and the date row stays a plain "when is
+  the next meeting".
+  WARNING: The split exists because the UNTIL instant is local midnight AFTER the
+  chosen day, so rrule's UTC rendering names the next day ("until December 10"
+  for a Dec 9 stop-on). Rewording that tail in place was fragile and put two
+  different end dates in the same modal; keeping the cadence clean and reading
+  `stopOn` for the date cannot disagree with itself. `describeSeriesEnd` falls
+  back to the rule's `UNTIL` when there is no note, so a hand-bounded series
+  still shows an end date. `formatCalendarDate` formats in UTC on purpose,
+  since the value is already a local calendar date.
 - `EventCreator` shows the **Stop on** `<input type="date">` only when the
   repeat select is not "none". It sends `stopOn: "YYYY-MM-DD"`, never a
   timestamp, and the field is cleared on a successful create along with the
