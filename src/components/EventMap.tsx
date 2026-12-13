@@ -18,8 +18,13 @@ import "leaflet/dist/leaflet.css";
  * Google Maps for real navigation.
  */
 
-/** Same read-only MapTiler style as LiveMap so the two maps look the same. */
-const MAPTILER_KEY = "M9yBkV9J49pYUg5o8SGC";
+/**
+ * Same read-only MapTiler style as LiveMap so the two maps look the same.
+ * WARNING: keep in sync with `mapTilerKey` in `src/pages/LiveMap.tsx` -- the
+ * two copies drifted once and the stale one was a revoked key, which fails
+ * silently (a 403 placeholder image per tile, no console error).
+ */
+const MAPTILER_KEY = "cgMC3WGf9i7Di4lU79UT";
 const TILE_URL = `https://api.maptiler.com/maps/openstreetmap/{z}/{x}/{y}.jpg?key=${MAPTILER_KEY}`;
 const TILE_ATTRIBUTION =
     '&copy; <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener">MapTiler</a> ' +

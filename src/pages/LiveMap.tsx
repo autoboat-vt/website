@@ -260,7 +260,12 @@ export default function LiveMap() {
     // empty ocean tiles as solid black (0,0,0) — at (0,0) the map would look
     // blank. The OSM style renders ocean as light blue, which stays visible.
     // 512px tiles + zoomOffset -1 is MapTiler's hi-DPI convention.
-    const mapTilerKey = "M9yBkV9J49pYUg5o8SGC";
+    // WARNING: Must stay in sync with MAPTILER_KEY in EventMap.tsx. Tiles are
+    // fetched anonymously from the browser, so a revoked or rotated key fails
+    // with nothing more than a 403 placeholder image in place of every tile --
+    // no console error that names the cause. If either map goes blank, curl a
+    // tile URL from that key first.
+    const mapTilerKey = "cgMC3WGf9i7Di4lU79UT";
     const tileUrl = `https://api.maptiler.com/maps/openstreetmap/{z}/{x}/{y}.jpg?key=${mapTilerKey}`;
     const tileAttribution =
         '<a href="https://www.maptiler.com/copyright/" target="_blank">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap contributors</a>';
