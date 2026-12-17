@@ -103,7 +103,7 @@ Run it once from a checkout:
 
 Dependabot auto-creates the `dependencies`, `npm`, and `github-actions` labels on first run if they don't already exist.
 
-These same three settings also gate `.github/workflows/update-citation-date.yml`, which auto-merges a daily `date-released` bump PR via `gh pr merge --auto --squash`. If auto-merge is disabled, the `build` check is removed from required checks, or required reviews is raised above 0, the citation PR will sit open (or the merge step will fail) instead of landing.
+These same three settings also gate `.github/workflows/update-citation-date.yml`, which auto-merges a monthly `date-released` bump PR via `gh pr merge --auto --squash`. If auto-merge is disabled, the `build` check is removed from required checks, or required reviews is raised above 0, the citation PR will sit open (or the merge step will fail) instead of landing.
 
 # Vendored files: `external/cicd/`
 
