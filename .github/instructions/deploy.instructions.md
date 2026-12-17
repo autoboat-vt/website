@@ -1,11 +1,12 @@
 ---
-description: "Use when deploying the site, running deploy.sh, syncing the vendored external/cicd files, working on CI workflows, or troubleshooting S3/S4 SPA routing. Covers deploy.sh internals, spa-fallback.mjs, bump-cicd.sh (vendor-update), build.yml, and the vendored external/cicd model."
+
+description: "Use when deploying the site, running deploy.sh, syncing the vendored external/cicd files, working on CI workflows, or troubleshooting S3/S4 SPA routing. Covers deploy.sh internals, spa-fallback.mjs, bump-cicd.sh (vendor-update), build.yml, formatting.yml, and the vendored external/cicd model."
 applyTo: "scripts/**, .github/**"
 ---
 
 # Deploying
 
-Deployment is manual via `./scripts/deploy.sh` from a local checkout with VT GitLab credentials cached and Cloudflare auth configured. There is **no CI deploy** - GitHub Actions (`.github/workflows/build.yml`) does build-only validation on PRs.
+Deployment is manual via `./scripts/deploy.sh` from a local checkout with VT GitLab credentials cached and Cloudflare auth configured. There is **no CI deploy** - GitHub Actions (`.github/workflows/build.yml` for build validation, `.github/workflows/formatting.yml` for formatting/CSS lint) does validation on PRs.
 
 `deploy.sh` deploys **two artifacts to two hosts in one run**: the static site to VT S4/S3, and the Cloudflare Worker in `worker/` to Cloudflare. See "Scripts" below for the step order and why the Worker goes first.
 
@@ -19,6 +20,7 @@ Deployment is manual via `./scripts/deploy.sh` from a local checkout with VT Git
 `deploy.sh` ships **two artifacts to two hosts**: the site to VT S4/S3, and the Cloudflare Worker in `worker/` to Cloudflare. One command leaves them consistent.
 
 How it works:
+
 1. `bun run build` -> `dist/` (Vite build + `spa-fallback.mjs` copies `index.html` to each route path + `prerender-meta.mjs` bakes per-route metadata + `generate-sitemap.mjs` writes `dist/sitemap.xml` + `docs-stubs.mjs` writes deep-link stubs under `dist/documentation/`)
 2. **`wrangler deploy` in `worker/`** (runner is `bunx`, falling back to `npx`) -> Cloudflare
 3. `git fetch aoe_sites main` -> `git worktree add --detach` (isolated from source tree)
@@ -27,10 +29,12 @@ How it works:
 6. S4 service syncs `aoe_sites:main` -> S3 (a few minutes)
 
 WARNING: **The Worker deploy goes FIRST, before either push**, and this ordering is the reason `deploy.sh` is not "site deploy plus a trailing extra step":
-- **Fail fast.** Cloudflare auth (`wrangler login`, or `CLOUDFLARE_API_TOKEN` in CI) is a *different credential* from the cached VT GitLab creds, and it is the likeliest thing to have expired. If it fails, nothing has been pushed and both remotes still describe the previous working state.
+
+- **Fail fast.** Cloudflare auth (`wrangler login`, or `CLOUDFLARE_API_TOKEN` in CI) is a _different credential_ from the cached VT GitLab creds, and it is the likeliest thing to have expired. If it fails, nothing has been pushed and both remotes still describe the previous working state.
 - **Backend before frontend.** A newer Worker with an older site degrades gracefully (the site ignores what it does not use yet); the reverse can leave a deployed site expecting a field the live Worker does not send.
 
 Other Worker notes:
+
 - It needs no secrets from this script - `DISCORD_BOT_TOKEN` lives in Cloudflare and survives redeploys. Deleting and recreating the Worker DOES drop it; see `worker/README.md`.
 - It is a **real production deploy**. Do not run the script just to update docs; pass `--skip-worker`.
 - `worker/wrangler.jsonc` must exist, or the script errors before pushing anything.
@@ -45,8 +49,8 @@ S3 returns 404 for client-side routes (`/sponsors`, `/ourteam`, etc.) because no
 ## Scripts
 
 - **`scripts/deploy.sh`**: manual deploy of BOTH artifacts -- the site to VT GitLab (`aoe_sites:main`) -> S4 -> S3, and the Cloudflare Worker to Cloudflare. Uses a temp worktree (NOT the source tree) to avoid sweeping `node_modules`/`dist/` into the deploy commit. Steps: pre-deploy checks (`bun run check`, `tsc --noEmit`, worker `check` + `tsc --noEmit`, `bun run test`) -> commit uncommitted source changes -> `bun run build` -> **`wrangler deploy` in `worker/`** -> push source to GitHub -> fetch `aoe_sites/main` -> create worktree -> `git rm -rf .` -> copy `dist/` via `tar` (portable, macOS `cp` has no `-A`) -> commit `Deploy: built from <sha>` -> fast-forward push (NO force -- `main` is protected). Cleanup trap removes the worktree on exit. Flags: `--skip-build` deploys an existing `dist/`; `--skip-worker` leaves the Worker untouched (use it for site-only or docs-only runs); `--skip-checks` skips the pre-deploy check gate. Flags are parsed in a loop, so order does not matter; an unrecognised flag exits 2.
-  - The Worker step picks `bunx` when available and falls back to `npx`, runs in a subshell (`cd worker && ...`) so the worktree steps still run from the repo root, and installs `worker/node_modules` on demand so `bunx` cannot quietly fetch its own unpinned wrangler.
-  - Env overrides: `AOE_REMOTE` (default `aoe_sites`), `AOE_BRANCH` (default `main`).
+    - The Worker step picks `bunx` when available and falls back to `npx`, runs in a subshell (`cd worker && ...`) so the worktree steps still run from the repo root, and installs `worker/node_modules` on demand so `bunx` cannot quietly fetch its own unpinned wrangler.
+    - Env overrides: `AOE_REMOTE` (default `aoe_sites`), `AOE_BRANCH` (default `main`).
 - **`scripts/spa-fallback.mjs`**: post-build step. Copies `dist/index.html` to each route path (`dist/ourteam/index.html`, etc.) and generates `dist/404.html`. Supports optional `AUTOBOAT_DIST_DIR` env override for isolated test runs (`src/test/scripts/buildScripts.test.ts`). WARNING: The route list is **derived from `src/lib/seoRoutes.json`**, not hand-maintained - it used to be a literal `ROUTES` array that drifted from `src/App.tsx` and left `/other-pages`, `/live`, and `/calendar` 404ing on S3. Adding a route now means adding it to that JSON (which also gives it metadata and a sitemap entry) and registering it in `src/App.tsx`; `src/test/lib/seo.test.ts` fails if the two disagree.
 - **`scripts/prerender-meta.mjs`**: post-build step. Rewrites `<title>`, description, canonical, `robots`, and OG/Twitter tags in each built `index.html` so non-JS crawlers (link-preview bots, `curl`) see the right metadata per route. Upserts missing tags rather than requiring them. Supports `AUTOBOAT_DIST_DIR`.
 - **`scripts/generate-sitemap.mjs`**: post-build step. Writes `dist/sitemap.xml` with an absolute, trailing-slashed `<loc>` per indexable route, and throws if a listed route has no built HTML file. Supports `AUTOBOAT_DIST_DIR`.
@@ -58,10 +62,16 @@ S3 returns 404 for client-side routes (`/sponsors`, `/ourteam`, etc.) because no
 ## Continuous integration
 
 `.github/workflows/build.yml` runs on PRs (build-only validation, no deploy). It has two jobs:
+
 - `webp-convert` (push-to-`main` only): diffs the pushed commit range for `public/images/**` PNG/JPG changes, converts any new/changed originals to WebP in place (`cwebp`), deletes the originals, and commits as `github-actions[bot]` (scoped `contents: write` on the job, not the workflow). No-ops when no image files changed. The `GITHUB_TOKEN` push does not re-trigger workflows, so no self-loop. The old standalone `manual.yml` workflow was folded into this job.
 - `build`: `needs: webp-convert`, checks out post-conversion `main` on `push` (and the merge ref on PRs), installs root and `worker/` dependencies with `bun install`, runs `bun run check` (Biome lint + format), `./node_modules/.bin/tsc --noEmit`, `(cd worker && bun run check && ../node_modules/.bin/tsc --noEmit)`, `bun run test`, and `bun run build` (Vite build + `spa-fallback.mjs` + `prerender-meta.mjs` + `generate-sitemap.mjs` + `docs-stubs.mjs`), and uploads `dist/` as an artifact.
 - Triggers: `push` to `main`, PRs to `main`, `workflow_dispatch`.
 - Concurrency: `build-${{ github.ref }}` with `cancel-in-progress: true` (cancels superseded runs on the same ref).
+
+`.github/workflows/formatting.yml` (workflow name `Formatting`) holds the standalone formatting checks, with the same triggers and a `formatting-${{ github.ref }}` concurrency group:
+
+- `biome` (`Biome format check`): installs root deps via `npm ci` on Node 24 and runs `npx biome format --config-path=./biome.json .` read-only to catch formatting drift (`biome.json` excludes `external/` via `!external`).
+- `tailwind-lint` (`Tailwind CSS lint`): installs root deps via `npm ci` on Node 24 and runs `npm run tw:lint` (`tailwind-lint --config ./src/app.css --auto`).
 
 `.github/workflows/code-coverage.yml` runs `bun run test:coverage` (jest with `--coverage`) on PRs and pushes to `main`. Coverage config lives in `jest.config.js` (`collectCoverageFrom` reports ALL `src/` files, not just those imported during the test run, so untested files show as 0%; `coverageReporters` emits `text`, `lcov`, `html`, and `json-summary`). The `coverage/` directory is uploaded as an artifact (14-day retention). On PRs, an `actions/github-script` step parses `coverage/coverage-summary.json` and posts/updates an idempotent coverage-summary table comment (tagged with `<!-- coverage-report -->` so successive pushes update the same comment instead of stacking duplicates). Requires `pull-requests: write` permission for the comment step. Same triggers, concurrency group pattern (`coverage-${{ github.ref }}` with `cancel-in-progress`), and Bun setup as `build.yml`.
 
@@ -89,6 +99,7 @@ Dependabot's YAML schema does NOT support an `enable-auto-merge` key - GitHub re
 Verify in GitHub Settings -> Branches -> `main` rule: "Require status checks to pass before merging" with `build` required, and "Require pull request reviews before merging" set to 0.
 
 `scripts/configure-dependabot-automerge.sh` automates all three of the above via `gh api` (requires repo admin + `gh auth login`). It:
+
 - PATCHes the repo to set `allow_auto_merge=true` and the squash merge convention.
 - PUTs a branch protection rule on `main` requiring the `build` status check (strict: branch must be up to date), with no required reviews, no force pushes, no deletions.
 - Prints a verification summary at the end.

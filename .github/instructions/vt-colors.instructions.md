@@ -1,4 +1,5 @@
 ---
+
 description: "Use when working on VT brand colors, the vtColors.ts reference module, theme tokens in app.css, dark mode, or choosing colors for new UI. Covers the VT brand palette, shading-vs-tinting rules, Impact Orange for digital text, WCAG AA contrast requirements, and the CSS custom property definitions in app.css."
 applyTo: "src/lib/vtColors.ts, src/app.css, src/hooks/useTheme.ts"
 ---
@@ -25,6 +26,7 @@ The CSS custom properties (`--vt-maroon`, etc.) are NOT defined in this file - i
 Theme tokens live in `src/app.css` under `@theme` (light) and `.dark` (dark overrides). The `useTheme` hook toggles `.dark` on `<html>`; an inline script in `index.html` sets it before first paint to prevent FOUC.
 
 **Color tokens** (light defaults; `.dark` overrides):
+
 - `--color-bgcolor` - page background (`#f0eee6` light / `#1f1e1d` dark)
 - `--color-fontcolor` - primary text (`#1f1e1d` light / `#f0eee6` dark)
 - `--color-hovercolor` - hover text (`#3a3836` light / `#d8d4c8` dark)
@@ -33,15 +35,18 @@ Theme tokens live in `src/app.css` under `@theme` (light) and `.dark` (dark over
 - `--color-cancelled` - aliases `--vt-impactOrange` (Impact Orange `#ca4f00`). Used for the calendar's cancelled-event treatment (chip, mobile dot, modal notice). Impact Orange is the brand's designated digital-text orange and has the contrast to read on these surfaces; it is deliberately distinct from `--color-accent` so a cancelled meeting never looks like a normal event, and distinct from the muted `--color-hovercolor` grey used by `calendar-event--completed` so the two states are not confusable.
 
 **VT brand vars** (`:root`, do NOT change between light/dark - brand rules permit shading but not tinting of maroon/orange):
+
 - Primary: `--vt-maroon` (`#861f41`), `--vt-burntOrange` (`#e5751f`), `--vt-hokieStone` (`#75787b`), `--vt-white` (`#ffffff`), `--vt-impactOrange` (`#ca4f00` -- use for digital text instead of burnt orange, WCAG AA)
 - Secondary (mirrored from `src/lib/vtColors.ts`, added when the games needed them): `--vt-purple` (`#642667`), `--vt-pink` (`#ce0058`), `--vt-yellow` (`#f7ea48`), `--vt-teal` (`#508590`), `--vt-turquoise` (`#2cd5c4`), `--vt-grey` (`#d7d2cb`). WARNING: These were referenced by the game CSS before they were defined, so pieces/tiles silently fell back to `transparent` and showed the empty-cell color. If you use a new `--vt-*` token in CSS, add it here AND to the `:root` block.
 
 **Game tile colors** (Block Drop / 2048 / Word Guess / Minesweeper) are a separate concern: Block Drop deliberately uses the classic Tetris piece palette as literal hex (I cyan, O yellow, T purple, L orange, J blue, S green, Z red) in `.block-drop__cell--1..7`, not the VT tokens -- the fixed per-piece hues are how players read the stack. The other games use the VT tokens: 2048 tiles and Word Guess tiles use the brand palette directly (their tile text is large/bold, where 3:1 is the AA floor, so burnt orange 3.05:1 and teal 4.12:1 pass), and Minesweeper's number colors are theme-aware pairs (shaded values on light, tinted on dark) so every count clears 4.5:1 against the revealed cell in both themes -- retune the pair together, not one side.
 
 **Layout tokens**:
+
 - `--nav-height: 72px` desktop, `64px` mobile (`@media (max-width: 900px)` override on `:root`)
 
 **Font tokens** (single source of truth - to change the site font, edit ONLY the `@import` URL at the top of `app.css` and `--font-app`):
+
 - `--font-app: "Ubuntu"` (loaded via Google Fonts `@import` at the top of `app.css`)
 - `--font-sans`, `--font-heading` - both derive from `--font-app`
 - `--font-mono: "JetBrains Mono"` (not loaded by default - falls through to system monospace)
@@ -49,6 +54,7 @@ Theme tokens live in `src/app.css` under `@theme` (light) and `.dark` (dark over
 For alpha variants of brand colors, use `rgb(from var(--vt-maroon) r g b / a)` (relative color syntax) rather than tinting.
 
 **Dark-mode button & status contrast (`:where(.dark)` specificity)**:
+
 - In `src/app.css`, `:where(.dark) .btn` (`(0,1,0)`) and `:where(.dark) .btn:hover` (`(0,2,0)`) use `:where(.dark)` (zero specificity) so single-class modifiers like `.event-modal__delete`, `.event-modal__danger`, and `.image-modal__action` can override `.btn` colors and borders. Dark-mode overrides for `.event-modal__delete` and `.event-modal__danger` also use `:where(.dark)` (`(0,1,0)`) with `#ee7a20` (pairing `#a84100` in light mode) so `:where(.dark) .btn:hover` (`(0,2,0)`) still wins on hover and flips text to `--color-bgcolor` over `--color-fontcolor`.
 - Panel notice/error rules (`.calendar-add__panel .calendar-add__notice` / `__error`, `.gallery-upload__panel .gallery-upload__notice` / `__error`) use `#a84100` (light) / `#ee7a20` (dark) for errors and `#e26d8f` (dark) for notices to meet WCAG 2.1 AA (4.5:1) against panel surfaces while preserving ascending specificity.
 
@@ -59,6 +65,7 @@ Toggles the `.dark` class on `document.documentElement` and syncs `document.docu
 ## FOUC prevention (inline script in `index.html`)
 
 `index.html` contains an inline `<script>` in `<body>` that runs before React mounts. It reads `localStorage["autoboat-theme"]` (falling back to `matchMedia("(prefers-color-scheme: dark)")`, then light) and sets:
+
 - `document.documentElement.style.colorScheme = "dark" | "light"` - so native UI (scrollbars, form controls) matches the theme immediately, before CSS loads.
 - The `.dark` class on `<html>` - so the first paint already has the correct theme.
 

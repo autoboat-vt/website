@@ -1,4 +1,5 @@
 ---
+
 description: "Use for routine feature work and bug fixes across the repo. Covers the default workflow: inspect the relevant files first, reproduce or confirm the issue, add or update focused tests when practical, implement the smallest consistent change, and verify before declaring success."
 applyTo: "src/**, scripts/**, .github/**, AGENTS.md, README.md, package.json"
 ---

@@ -1,4 +1,5 @@
 ---
+
 description: "Use when working on the telemetry REST client, boat status types, waypoint fetching, or polling logic. Covers the typed client API, wire format for boat_status/sailboat/motorboat payloads, GPS sentinel, and the BoatWithPosition canonical type."
 applyTo: "src/lib/telemetry.ts"
 ---

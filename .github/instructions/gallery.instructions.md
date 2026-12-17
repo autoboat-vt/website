@@ -1,6 +1,7 @@
 ---
+
 description: "Use when working on the gallery: the Google Drive folder sync, the R2 mirror, the officer upload UI, hiding/restoring a photo, ordering the photos, the service-account credentials, or the gallery manifest. Covers why Drive is the source of truth and R2 the delivery mirror, the reconciliation rules in gallery.ts, the sync batch limits, HEIC rejection, the two registered OAuth redirect URIs, and the gallery test suites."
-applyTo: "worker/src/{googleAuth,drive,gallery,gallerySync,galleryUpload}.ts, worker/src/routes/gallery.ts, src/lib/{galleryClient,galleryPhoto,galleryView,imageConvert,loginRedirect}.ts, src/components/{GalleryUpload,ImageModal}.tsx, src/pages/Gallery.tsx, worker/wrangler.jsonc, src/test/{lib,worker,pages,components}/*gallery*.test.ts, src/test/lib/imageConvert.test.ts, src/test/worker/galleryRoutes.test.ts, src/test/worker/galleryConfig.test.ts, src/test/worker/oauthRedirect.test.ts"
+applyTo: "worker/src/{googleAuth,drive,gallery,gallerySync,galleryUpload}.ts, worker/src/routes/gallery.ts, src/lib/{galleryClient,galleryPhoto,galleryView,imageConvert,loginRedirect}.ts, src/components/{GalleryUpload,ImageModal}.tsx, src/pages/Gallery.tsx, worker/wrangler.jsonc, src/test/{lib,worker,pages,components}/_gallery_.test.ts, src/test/lib/imageConvert.test.ts, src/test/worker/galleryRoutes.test.ts, src/test/worker/galleryConfig.test.ts, src/test/worker/oauthRedirect.test.ts"
 ---
 
 # Gallery: Google Drive -> R2 -> the website
@@ -126,17 +127,17 @@ WARNING: **Subfolders are not traversed.** Only direct children of the configure
 
 ## Routes
 
-| Route | Auth | Notes |
-| ----- | ---- | ----- |
-| `GET /gallery` | public | Manifest; only mirror-complete, non-hidden images. |
-| `GET /gallery/{photoId}` | public | Per-photo Open Graph HTML (200 if found, 404 otherwise). |
-| `GET /gallery/image/{id}` | public | Streams from R2 (or proxies curated `site-` photos). |
-| `POST /manage/gallery` | officer session | Writes Drive, then mirrors. |
-| `PATCH /manage/gallery/{id}` | officer session | Hides or restores one photo. |
-| `GET /manage/gallery/hidden` | officer session | The removed photos, for restore. |
-| `GET /manage/gallery/order` | officer session | Visible photos, in display order. |
-| `PUT /manage/gallery/order` | officer session | Sets the display order. |
-| `POST /manage/gallery/sync` | `GALLERY_SYNC_TOKEN` | For CI or an operator. |
+| Route                        | Auth                 | Notes                                                    |
+| ---------------------------- | -------------------- | -------------------------------------------------------- |
+| `GET /gallery`               | public               | Manifest; only mirror-complete, non-hidden images.       |
+| `GET /gallery/{photoId}`     | public               | Per-photo Open Graph HTML (200 if found, 404 otherwise). |
+| `GET /gallery/image/{id}`    | public               | Streams from R2 (or proxies curated `site-` photos).     |
+| `POST /manage/gallery`       | officer session      | Writes Drive, then mirrors.                              |
+| `PATCH /manage/gallery/{id}` | officer session      | Hides or restores one photo.                             |
+| `GET /manage/gallery/hidden` | officer session      | The removed photos, for restore.                         |
+| `GET /manage/gallery/order`  | officer session      | Visible photos, in display order.                        |
+| `PUT /manage/gallery/order`  | officer session      | Sets the display order.                                  |
+| `POST /manage/gallery/sync`  | `GALLERY_SYNC_TOKEN` | For CI or an operator.                                   |
 
 ## Per-photo links are on the SITE domain, image bytes are not
 
@@ -272,8 +273,8 @@ containing:
 
 1. `.gallery-tile__trigger` (`<button type="button">`): opens the lightbox on click and handles desktop mouse HTML5 drag (`draggable={canReorder}`).
 2. `.gallery-tile__controls` (sibling `<div>`, rendered when `canReorder && renderedTiles.length > 1`, never nested inside `<button>`):
-   - Move earlier (`ChevronLeft`) and Move later (`ChevronRight`) buttons with explicit `aria-label`s naming `photo.alt`. They use `aria-disabled` + click early-return guards rather than HTML `disabled` so moving a tile to the first or last slot never drops keyboard focus to `document.body`, and update an `aria-live="polite"` status region (`orderAnnouncement`, cleared on save rollback).
-   - Touch/pen Pointer Events drag handle (`.gallery-tile__handle` with `touch-action: none` in CSS so touch dragging never fights page scroll): ignores `pointerType === "mouse"`, enters active drag after >8px movement, and resolves the drop target via `document.elementFromPoint` (falling back to `overKey` when `elementFromPoint` is unavailable, e.g. jsdom).
+    - Move earlier (`ChevronLeft`) and Move later (`ChevronRight`) buttons with explicit `aria-label`s naming `photo.alt`. They use `aria-disabled` + click early-return guards rather than HTML `disabled` so moving a tile to the first or last slot never drops keyboard focus to `document.body`, and update an `aria-live="polite"` status region (`orderAnnouncement`, cleared on save rollback).
+    - Touch/pen Pointer Events drag handle (`.gallery-tile__handle` with `touch-action: none` in CSS so touch dragging never fights page scroll): ignores `pointerType === "mouse"`, enters active drag after >8px movement, and resolves the drop target via `document.elementFromPoint` (falling back to `overKey` when `elementFromPoint` is unavailable, e.g. jsdom).
 
 WARNING: **The saved order is a list of TILE KEYS (`drive:<id>` / `site:<src>`), not Drive ids.** The grid is half Drive photos and half curated photos compiled into the site, and the Worker only knows the Drive half -- an id-only sequence can therefore only describe part of the page, which is exactly what made "some images can't be reordered". Keys are unique across both sources, so one sequence covers the whole grid: the Worker sorts its own entries and the browser applies the rest.
 

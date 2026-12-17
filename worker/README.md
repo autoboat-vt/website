@@ -42,30 +42,30 @@ keeps everything, exactly as before.
 
 ## Routes
 
-| Route | Contents |
-| ----- | -------- |
-| `GET /events` | Public events as JSON (the website's month grid). |
-| `GET /calendar.ics` | The same public events as an iCalendar feed. |
-| `GET /officers/events` | **All** events, including officer-only, as JSON. |
-| `GET /officers/calendar.ics` | All events as an iCalendar feed. |
-| `GET /audiences` | Diagnostics: the configured officer channel, plus every category and channel the Worker sees with its resolved audience. |
-| `GET /manage/auth/url` | The Discord OAuth authorize URL to send a browser to. |
-| `POST /manage/auth/callback` | Exchanges an authorization code for a session token. |
-| `GET /manage/session` | Confirms a bearer token is still valid. |
-| `POST /manage/events` | Creates a guild scheduled event. **Officers only.** |
-| `DELETE /manage/events/{id}` | Deletes a guild scheduled event. **Officers only.** |
-| `GET /gallery` | Public gallery manifest: every image in the Drive folder whose bytes are already mirrored to R2. |
-| `GET /gallery/image/{id}` | One mirrored image's bytes, streamed from R2. |
-| `GET /telemetry/metrics` | Reduced Prometheus metrics for the telemetry server (see below). Public, read-only. |
-| `POST /manage/gallery` | Uploads a photo to Drive and mirrors it. **Officers only.** |
-| `PATCH /manage/gallery/{id}` | Hides or restores a photo. **Officers only.** Nothing is deleted. |
-| `GET /manage/gallery/hidden` | The photos an officer has removed. **Officers only.** |
-| `GET /manage/gallery/order` | The visible photos, in their current display order. **Officers only.** |
-| `PUT /manage/gallery/order` | Sets the display order. **Officers only.** |
-| `POST /manage/gallery/sync` | Forces a Drive sync. Token-gated, for CI or an operator. |
-| `GET /archive/health` | Archive diagnostics: is the channel configured, seeded, and authoritative. Public, read-only, no event data. |
-| `POST /manage/archive/seed` | Moves the current history into the archive channel and sets the seeded flag. **Officers only.** Idempotent. |
-| `POST /manage/archive/reconcile` | Runs the cron's reconcile on demand. **Officers only.** |
+| Route                            | Contents                                                                                                                 |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `GET /events`                    | Public events as JSON (the website's month grid).                                                                        |
+| `GET /calendar.ics`              | The same public events as an iCalendar feed.                                                                             |
+| `GET /officers/events`           | **All** events, including officer-only, as JSON.                                                                         |
+| `GET /officers/calendar.ics`     | All events as an iCalendar feed.                                                                                         |
+| `GET /audiences`                 | Diagnostics: the configured officer channel, plus every category and channel the Worker sees with its resolved audience. |
+| `GET /manage/auth/url`           | The Discord OAuth authorize URL to send a browser to.                                                                    |
+| `POST /manage/auth/callback`     | Exchanges an authorization code for a session token.                                                                     |
+| `GET /manage/session`            | Confirms a bearer token is still valid.                                                                                  |
+| `POST /manage/events`            | Creates a guild scheduled event. **Officers only.**                                                                      |
+| `DELETE /manage/events/{id}`     | Deletes a guild scheduled event. **Officers only.**                                                                      |
+| `GET /gallery`                   | Public gallery manifest: every image in the Drive folder whose bytes are already mirrored to R2.                         |
+| `GET /gallery/image/{id}`        | One mirrored image's bytes, streamed from R2.                                                                            |
+| `GET /telemetry/metrics`         | Reduced Prometheus metrics for the telemetry server (see below). Public, read-only.                                      |
+| `POST /manage/gallery`           | Uploads a photo to Drive and mirrors it. **Officers only.**                                                              |
+| `PATCH /manage/gallery/{id}`     | Hides or restores a photo. **Officers only.** Nothing is deleted.                                                        |
+| `GET /manage/gallery/hidden`     | The photos an officer has removed. **Officers only.**                                                                    |
+| `GET /manage/gallery/order`      | The visible photos, in their current display order. **Officers only.**                                                   |
+| `PUT /manage/gallery/order`      | Sets the display order. **Officers only.**                                                                               |
+| `POST /manage/gallery/sync`      | Forces a Drive sync. Token-gated, for CI or an operator.                                                                 |
+| `GET /archive/health`            | Archive diagnostics: is the channel configured, seeded, and authoritative. Public, read-only, no event data.             |
+| `POST /manage/archive/seed`      | Moves the current history into the archive channel and sets the seeded flag. **Officers only.** Idempotent.              |
+| `POST /manage/archive/reconcile` | Runs the cron's reconcile on demand. **Officers only.**                                                                  |
 
 ### `GET /telemetry/metrics`
 
@@ -98,6 +98,7 @@ it to `_bucket`/`_sum`/`_count`. `_created` timestamp gauges and the redundant
 `le="+Inf"` bucket are dropped.
 
 ## Creating events from the website
+
 Officers can add events to the calendar without opening Discord. The flow is a
 standard OAuth2 authorization-code grant, with the code exchanged here because
 the exchange requires the client secret.
@@ -181,108 +182,106 @@ into the officer channel.
 
 1. **Register the redirect URI in the Discord developer portal.**
 
-   This is the step people get stuck on, because the setting is in a different
-   tab from the client id and Discord's failure message is terse.
+    This is the step people get stuck on, because the setting is in a different
+    tab from the client id and Discord's failure message is terse.
+    - Go to https://discord.com/developers/applications
+    - Click your application (the same one the bot lives in).
+    - Left sidebar -> **OAuth2**. (NOT "OAuth2 -> General" in some layouts; the
+      redirect field is on the main OAuth2 page.)
+    - Find the **Redirects** section.
+    - Click **Add Redirect**, paste the exact URL, then click **Save Changes**
+      at the bottom of the page.
 
-   - Go to https://discord.com/developers/applications
-   - Click your application (the same one the bot lives in).
-   - Left sidebar -> **OAuth2**. (NOT "OAuth2 -> General" in some layouts; the
-     redirect field is on the main OAuth2 page.)
-   - Find the **Redirects** section.
-   - Click **Add Redirect**, paste the exact URL, then click **Save Changes**
-     at the bottom of the page.
+    The value MUST match `OAUTH_REDIRECT_URI` in `wrangler.jsonc`
+    char-for-char, including the trailing slash:
 
-   The value MUST match `OAUTH_REDIRECT_URI` in `wrangler.jsonc`
-   char-for-char, including the trailing slash:
+    ```
+    https://autoboat.aoe.vt.edu/calendar/
+    ```
 
-   ```
-   https://autoboat.aoe.vt.edu/calendar/
-   ```
+    WARNING: Forgetting **Save Changes** is the classic failure: the field looks filled in,
+    but Discord never stored it.
 
-   WARNING: Forgetting **Save Changes** is the classic failure: the field looks filled in,
-   but Discord never stored it.
+    WARNING: If Discord shows **"Invalid OAuth2 redirect_uri"**, the URL the Worker sent is
+    not on that list. Compare them exactly -- a missing trailing slash
+    (`/calendar` vs `/calendar/`), an `http://` vs `https://`, or the `www.` host
+    are all distinct strings to Discord, and all of them fail this way.
 
-   WARNING: If Discord shows **"Invalid OAuth2 redirect_uri"**, the URL the Worker sent is
-   not on that list. Compare them exactly -- a missing trailing slash
-   (`/calendar` vs `/calendar/`), an `http://` vs `https://`, or the `www.` host
-   are all distinct strings to Discord, and all of them fail this way.
-
-   NOTE: Local development still sends the PRODUCTION redirect URI, because that is
-   what `OAUTH_REDIRECT_URI` holds. So testing "sign in" from
-   `localhost` logs in and then lands you on the production site. To keep the
-   flow local, add a second redirect entry such as
-   `http://localhost:3000/calendar/` and point `OAUTH_REDIRECT_URI` at it in
-   `worker/.dev.vars` instead.
+    NOTE: Local development still sends the PRODUCTION redirect URI, because that is
+    what `OAUTH_REDIRECT_URI` holds. So testing "sign in" from
+    `localhost` logs in and then lands you on the production site. To keep the
+    flow local, add a second redirect entry such as
+    `http://localhost:3000/calendar/` and point `OAUTH_REDIRECT_URI` at it in
+    `worker/.dev.vars` instead.
 
 2. **Copy the client id into `wrangler.jsonc`.**
-
-   - Same **OAuth2** page -> **Client ID**.
-   - Put it in `wrangler.jsonc` as `DISCORD_CLIENT_ID` (public -- it appears in
-     the authorize URL the browser visits).
+    - Same **OAuth2** page -> **Client ID**.
+    - Put it in `wrangler.jsonc` as `DISCORD_CLIENT_ID` (public -- it appears in
+      the authorize URL the browser visits).
 
 3. **Store the secrets.**
 
-   ```bash
-   npx wrangler secret put DISCORD_CLIENT_SECRET
-   npx wrangler secret put SESSION_SECRET
-   ```
+    ```bash
+    npx wrangler secret put DISCORD_CLIENT_SECRET
+    npx wrangler secret put SESSION_SECRET
+    ```
 
-   `DISCORD_CLIENT_SECRET` comes **from Discord** (developer portal -> your
-   application -> OAuth2 -> **Reset Secret**).
+    `DISCORD_CLIENT_SECRET` comes **from Discord** (developer portal -> your
+    application -> OAuth2 -> **Reset Secret**).
 
-   `SESSION_SECRET` comes from **nowhere** -- there is no portal that issues it.
-   It is an HMAC key this Worker uses to sign its own session tokens, so you
-   invent it. Any long random string works; the only requirements are that it
-   is unguessable and that it never leaves Cloudflare:
+    `SESSION_SECRET` comes from **nowhere** -- there is no portal that issues it.
+    It is an HMAC key this Worker uses to sign its own session tokens, so you
+    invent it. Any long random string works; the only requirements are that it
+    is unguessable and that it never leaves Cloudflare:
 
-   ```bash
-   # macOS / Linux: generate 32 random bytes, base64-encoded
-   openssl rand -base64 32
+    ```bash
+    # macOS / Linux: generate 32 random bytes, base64-encoded
+    openssl rand -base64 32
 
-   # No openssl? Node/Bun can do it:
-   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-   ```
+    # No openssl? Node/Bun can do it:
+    node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+    ```
 
-   Paste the ONE line it prints into the `wrangler secret put SESSION_SECRET`
-   prompt. Do NOT commit it, put it in `wrangler.jsonc`, or reuse the bot token
-   or client secret for it -- those are all different credentials, and keeping
-   them separate means rotating one does not break the other.
+    Paste the ONE line it prints into the `wrangler secret put SESSION_SECRET`
+    prompt. Do NOT commit it, put it in `wrangler.jsonc`, or reuse the bot token
+    or client secret for it -- those are all different credentials, and keeping
+    them separate means rotating one does not break the other.
 
-   WARNING: Rotating `SESSION_SECRET` invalidates every outstanding session immediately.
-   That is the intended "sign everyone out" mechanism, and it costs nothing else
-   -- officers just log in again.
+    WARNING: Rotating `SESSION_SECRET` invalidates every outstanding session immediately.
+    That is the intended "sign everyone out" mechanism, and it costs nothing else
+    -- officers just log in again.
 
-   NOTE: `wrangler secret put` writes to the DEPLOYED Worker. For `wrangler dev`,
-   also add both values to `worker/.dev.vars` (gitignored):
+    NOTE: `wrangler secret put` writes to the DEPLOYED Worker. For `wrangler dev`,
+    also add both values to `worker/.dev.vars` (gitignored):
 
-   ```
-   DISCORD_CLIENT_SECRET=<from Discord>
-   SESSION_SECRET=<the line you just generated>
-   ```
+    ```
+    DISCORD_CLIENT_SECRET=<from Discord>
+    SESSION_SECRET=<the line you just generated>
+    ```
 
-   `DISCORD_CLIENT_ID` and `OAUTH_REDIRECT_URI` are NOT secrets -- they stay in
-   `wrangler.jsonc` under `vars`. Putting them in `.dev.vars` is harmless but
-   unnecessary.
+    `DISCORD_CLIENT_ID` and `OAUTH_REDIRECT_URI` are NOT secrets -- they stay in
+    `wrangler.jsonc` under `vars`. Putting them in `.dev.vars` is harmless but
+    unnecessary.
 
-3. **Grant the bot `MANAGE_EVENTS`.**
+4. **Grant the bot `MANAGE_EVENTS`.**
 
-   WARNING: The invite URL only sets permissions on FIRST invite, so re-opening it
-   for a bot that is already in the server does nothing. Edit the bot's
-   auto-created **role** in Server Settings -> Roles and enable
-   **Manage Events**.
+    WARNING: The invite URL only sets permissions on FIRST invite, so re-opening it
+    for a bot that is already in the server does nothing. Edit the bot's
+    auto-created **role** in Server Settings -> Roles and enable
+    **Manage Events**.
 
-4. **Deploy the Worker.**
+5. **Deploy the Worker.**
 
-   ```bash
-   npx wrangler deploy
-   ```
+    ```bash
+    npx wrangler deploy
+    ```
 
-   WARNING: `wrangler secret put` does not redeploy on its own, but a `vars` change
-   (like `DISCORD_CLIENT_ID` or `OAUTH_REDIRECT_URI`) only reaches the running
-   Worker after a deploy. If you just edited `wrangler.jsonc` and the error
-   persists, this is why.
+    WARNING: `wrangler secret put` does not redeploy on its own, but a `vars` change
+    (like `DISCORD_CLIENT_ID` or `OAUTH_REDIRECT_URI`) only reaches the running
+    Worker after a deploy. If you just edited `wrangler.jsonc` and the error
+    persists, this is why.
 
-5. **Verify** that `GET <worker-url>/manage/auth/url` returns 200, then try the
+6. **Verify** that `GET <worker-url>/manage/auth/url` returns 200, then try the
    **Add event** button on the calendar.
 
 ### Deleting events
@@ -324,12 +323,12 @@ Read that list literally -- only the values it names are absent, so a value you
 just set correctly will not appear. If a value you DID set still appears, check
 that you set it in the right place:
 
-| Value | Lives in | Set with |
-| --- | --- | --- |
-| `DISCORD_CLIENT_ID` | `wrangler.jsonc` `vars` | edit the file, then `deploy` |
-| `OAUTH_REDIRECT_URI` | `wrangler.jsonc` `vars` | edit the file, then `deploy` |
-| `DISCORD_CLIENT_SECRET` | Cloudflare secret | `wrangler secret put` (no deploy needed) |
-| `SESSION_SECRET` | Cloudflare secret | `wrangler secret put` (no deploy needed) |
+| Value                   | Lives in                | Set with                                 |
+| ----------------------- | ----------------------- | ---------------------------------------- |
+| `DISCORD_CLIENT_ID`     | `wrangler.jsonc` `vars` | edit the file, then `deploy`             |
+| `OAUTH_REDIRECT_URI`    | `wrangler.jsonc` `vars` | edit the file, then `deploy`             |
+| `DISCORD_CLIENT_SECRET` | Cloudflare secret       | `wrangler secret put` (no deploy needed) |
+| `SESSION_SECRET`        | Cloudflare secret       | `wrangler secret put` (no deploy needed) |
 
 Verify from outside without a browser:
 
@@ -361,12 +360,12 @@ Fix it at https://discord.com/developers/applications -> your application ->
 
 Common mismatches, all of which Discord treats as different strings:
 
-| Wrong | Right | Why |
-| --- | --- | --- |
-| `https://autoboat.aoe.vt.edu/calendar` | `https://autoboat.aoe.vt.edu/calendar/` | missing trailing slash |
-| `http://autoboat.aoe.vt.edu/calendar/` | `https://autoboat.aoe.vt.edu/calendar/` | http vs https |
+| Wrong                                       | Right                                   | Why                        |
+| ------------------------------------------- | --------------------------------------- | -------------------------- |
+| `https://autoboat.aoe.vt.edu/calendar`      | `https://autoboat.aoe.vt.edu/calendar/` | missing trailing slash     |
+| `http://autoboat.aoe.vt.edu/calendar/`      | `https://autoboat.aoe.vt.edu/calendar/` | http vs https              |
 | `https://www.autoboat.aoe.vt.edu/calendar/` | `https://autoboat.aoe.vt.edu/calendar/` | `www.` is a different host |
-| `https://autoboat.aoe.vt.edu` | `https://autoboat.aoe.vt.edu/calendar/` | missing path |
+| `https://autoboat.aoe.vt.edu`               | `https://autoboat.aoe.vt.edu/calendar/` | missing path               |
 
 Also check that you clicked **Save Changes** -- a typed-but-unsaved redirect
 looks correct on screen and is not stored. And confirm you are editing the same
@@ -436,7 +435,7 @@ subteam, and general member -- lives in the **same** category, so the category
 is identical for every event and identifies nothing.
 
 Exactly one officer channel is expected. Everything else is public, including
-unrecognised channels -- the filter is deliberately **fail-open**, so a *second*
+unrecognised channels -- the filter is deliberately **fail-open**, so a _second_
 officer channel would be public until its id replaced the configured one.
 
 ### Finding `OFFICERS_CHANNEL_ID`
@@ -485,7 +484,7 @@ officer events.
 Enable **Developer Mode** (User Settings -> Advanced), then right-click the
 **voice channel** that hosts officer events -> **Copy Channel ID**.
 
-WARNING: Right-click the *channel* itself, not the category containing it. All event
+WARNING: Right-click the _channel_ itself, not the category containing it. All event
 channels share one category, so copying a category id gives you a value that
 identifies nothing.
 
@@ -497,69 +496,66 @@ link it from any public page.
 ## One-time setup
 
 1. **Create the Discord application + bot.**
-
-   - https://discord.com/developers/applications -> New Application. Name it
-     something like "AutoBoat Website".
-   - Left sidebar -> **Bot** -> **Reset Token**. Save the token somewhere
-     private (a password manager). Do NOT commit it anywhere.
-   - All **Privileged Gateway Intents** stay OFF -- this Worker uses REST only.
+    - https://discord.com/developers/applications -> New Application. Name it
+      something like "AutoBoat Website".
+    - Left sidebar -> **Bot** -> **Reset Token**. Save the token somewhere
+      private (a password manager). Do NOT commit it anywhere.
+    - All **Privileged Gateway Intents** stay OFF -- this Worker uses REST only.
 
 2. **Invite the bot to the team server.**
+    - Left sidebar -> **OAuth2** -> **URL Generator**.
+    - Scopes: check `bot`.
+    - Bot Permissions: **View Channels** and **View Audit Log**. (Reading
+      scheduled events requires `VIEW_CHANNEL`. Deleting an event removes it from
+      the calendar via the audit log, which requires the `VIEW_AUDIT_LOG`
+      permission; without it a deleted event lingers as history.)
+    - Open the generated URL in a browser and pick the team server. You need
+      the **Manage Server** permission in that server to complete the invite.
+    - Shortcut: the two permissions together are **1152**
+      (`VIEW_CHANNEL` 1024 + `VIEW_AUDIT_LOG` 128), so the invite URL can be
+      built by hand:
+      `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot&permissions=1152`
 
-   - Left sidebar -> **OAuth2** -> **URL Generator**.
-   - Scopes: check `bot`.
-   - Bot Permissions: **View Channels** and **View Audit Log**. (Reading
-     scheduled events requires `VIEW_CHANNEL`. Deleting an event removes it from
-     the calendar via the audit log, which requires the `VIEW_AUDIT_LOG`
-     permission; without it a deleted event lingers as history.)
-   - Open the generated URL in a browser and pick the team server. You need
-     the **Manage Server** permission in that server to complete the invite.
-   - Shortcut: the two permissions together are **1152**
-     (`VIEW_CHANNEL` 1024 + `VIEW_AUDIT_LOG` 128), so the invite URL can be
-     built by hand:
-     `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot&permissions=1152`
-
-   WARNING: The invite URL only sets permissions on **first** invite. A server
-   that already has the bot will not pick up a new permission by re-opening the
-   link -- it redirects with no error and changes nothing. Update the granted
-   permissions instead; see "Granting a permission to an already-invited bot".
+    WARNING: The invite URL only sets permissions on **first** invite. A server
+    that already has the bot will not pick up a new permission by re-opening the
+    link -- it redirects with no error and changes nothing. Update the granted
+    permissions instead; see "Granting a permission to an already-invited bot".
 
 3. **Get the guild (server) ID.**
-
-   - Discord client -> User Settings -> Advanced -> enable **Developer Mode**.
-   - Back in the app, right-click the server in the left sidebar -> **Copy
+    - Discord client -> User Settings -> Advanced -> enable **Developer Mode**.
+    - Back in the app, right-click the server in the left sidebar -> **Copy
      Server ID**.
-   - Paste it into `wrangler.jsonc` under `vars.DISCORD_GUILD_ID` (this is
-     public config, NOT a secret -- anyone in the server can see it).
+    - Paste it into `wrangler.jsonc` under `vars.DISCORD_GUILD_ID` (this is
+      public config, NOT a secret -- anyone in the server can see it).
 
 4. **Create the KV namespace.**
 
-   In this directory:
+    In this directory:
 
-   ```bash
-   bun install     # or npm install
-   npx wrangler login
-   npx wrangler kv namespace create EVENTS_KV
-   npx wrangler kv namespace create EVENTS_KV --preview
+    ```bash
+    bun install     # or npm install
+    npx wrangler login
+    npx wrangler kv namespace create EVENTS_KV
+    npx wrangler kv namespace create EVENTS_KV --preview
 
-   ```
+    ```
 
-   Copy the two `id` values from the output into `wrangler.jsonc`, replacing
-   the `REPLACE_ME_KV_ID` / `REPLACE_ME_KV_PREVIEW_ID` placeholders.
+    Copy the two `id` values from the output into `wrangler.jsonc`, replacing
+    the `REPLACE_ME_KV_ID` / `REPLACE_ME_KV_PREVIEW_ID` placeholders.
 
 5. **Store the bot token as a secret.**
 
-   ```bash
-   npx wrangler secret put DISCORD_BOT_TOKEN
-   # paste the bot token when prompted -- it is stored encrypted on Cloudflare
-   ```
+    ```bash
+    npx wrangler secret put DISCORD_BOT_TOKEN
+    # paste the bot token when prompted -- it is stored encrypted on Cloudflare
+    ```
 
-   For local dev (`wrangler dev`), also create a `.dev.vars` file in this
-   directory (it is gitignored):
+    For local dev (`wrangler dev`), also create a `.dev.vars` file in this
+    directory (it is gitignored):
 
-   ```
-   DISCORD_BOT_TOKEN=<your-token-here>
-   ```
+    ```
+    DISCORD_BOT_TOKEN=<your-token-here>
+    ```
 
 ### Granting a permission to an already-invited bot
 
@@ -567,13 +563,13 @@ The bot needs **five** permissions now (two for events + three for the archive
 channel), and re-opening the invite URL is NOT how you add one to a server that
 already has the bot:
 
-| Permission | Value | Needed for |
-| --- | --- | --- |
-| `VIEW_CHANNEL` | 1024 (`1 << 10`) | reading scheduled events and the audit log |
-| `VIEW_AUDIT_LOG` | 128 (`1 << 7`) | seeing that an event was deleted (vs. merely finishing) |
-| `READ_MESSAGE_HISTORY` | 65536 (`1 << 16`) | reading the archive channel back |
-| `SEND_MESSAGES` | 2048 (`1 << 11`) | posting events into the archive channel |
-| `MANAGE_MESSAGES` | 8192 (`1 << 13`) | editing archive posts, and removing deleted events |
+| Permission             | Value             | Needed for                                              |
+| ---------------------- | ----------------- | ------------------------------------------------------- |
+| `VIEW_CHANNEL`         | 1024 (`1 << 10`)  | reading scheduled events and the audit log              |
+| `VIEW_AUDIT_LOG`       | 128 (`1 << 7`)    | seeing that an event was deleted (vs. merely finishing) |
+| `READ_MESSAGE_HISTORY` | 65536 (`1 << 16`) | reading the archive channel back                        |
+| `SEND_MESSAGES`        | 2048 (`1 << 11`)  | posting events into the archive channel                 |
+| `MANAGE_MESSAGES`      | 8192 (`1 << 13`)  | editing archive posts, and removing deleted events      |
 
 Combined: **77824** (1152 + 66688).
 
@@ -694,24 +690,24 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
   block the response. Blank allows nothing; a lone `*` allows every origin
   (don't use it in production), and a `*` mixed into a longer list fails closed.
 
-  Local development needs **no** entry here: `localhost`, `127.0.0.1`, and
-  `[::1]` on any port are allowed automatically. That is deliberate -- the
-  hostname and port both vary, and enumerating them is how the calendar broke:
-  `localhost` and `127.0.0.1` are *different origins* to CORS even though they
-  reach the same dev server.
+    Local development needs **no** entry here: `localhost`, `127.0.0.1`, and
+    `[::1]` on any port are allowed automatically. That is deliberate -- the
+    hostname and port both vary, and enumerating them is how the calendar broke:
+    `localhost` and `127.0.0.1` are _different origins_ to CORS even though they
+    reach the same dev server.
 
-  WARNING: **`www.autoboat.aoe.vt.edu` must stay listed.** The www host serves the
-  site rather than redirecting to the apex, so a visitor on the www URL is at a
-  genuinely different origin. Omitting it made the calendar work at the apex and
-  fail on www. A canonical tag pointing at the apex does not help -- that is a
-  crawler hint, not a browser redirect. `http://` variants need no entry; they
-  301 to https before the app loads.
+    WARNING: **`www.autoboat.aoe.vt.edu` must stay listed.** The www host serves the
+    site rather than redirecting to the apex, so a visitor on the www URL is at a
+    genuinely different origin. Omitting it made the calendar work at the apex and
+    fail on www. A canonical tag pointing at the apex does not help -- that is a
+    crawler hint, not a browser redirect. `http://` variants need no entry; they
+    301 to https before the app loads.
 
-  WARNING: **If this list is missing an origin, the calendar shows "NetworkError
+    WARNING: **If this list is missing an origin, the calendar shows "NetworkError
   when attempting to fetch resource."** -- the Worker still returns 200, so it
-  looks like an outage rather than a CORS rejection. The website now names the
-  blocked origin in the error message, which is the fastest way to see which
-  entry is missing.
+    looks like an outage rather than a CORS rejection. The website now names the
+    blocked origin in the error message, which is the fastest way to see which
+    entry is missing.
 - `CACHE_TTL_SECONDS` - how long a cached payload is considered fresh, in
   seconds. **180** (3 minutes), and must stay at or above it (see "KV write
   budget"). This is the refetch rate, not the key's lifetime.
@@ -812,7 +808,7 @@ curl -X PUT <worker-url>/manage/gallery/order \
 
 WARNING: **The order is stored on its own KV key (`gallery:order:v1`), not in the manifest.** The manifest is rebuilt from Drive every 5 minutes, so an order kept only there would revert to newest-first on the next cron run.
 
-NOTE: A partial list is fine. Ids that no longer match a photo are ignored, and any photo not named keeps its default place *after* the ones that are -- so a new upload appears at the end and never displaces something you arranged. That is why you do not have to reorder after every upload.
+NOTE: A partial list is fine. Ids that no longer match a photo are ignored, and any photo not named keeps its default place _after_ the ones that are -- so a new upload appears at the end and never displaces something you arranged. That is why you do not have to reorder after every upload.
 
 NOTE: Hiding a photo does not change the order. A photo restored from the removed list reappears at the end of the custom order.
 
@@ -979,17 +975,17 @@ NOTE: The page to return to also travels inside the signed `state` (as `ret`), a
 
 ### Troubleshooting
 
-| Symptom | Cause |
-| ------- | ----- |
-| `503 gallery not configured` | One of the three Drive values is missing. The response names which. |
-| Sync says `Drive rejected the folder listing (404)` | The folder id is wrong, the folder is not in a Shared Drive, or the service account was not added to it. A Shared Drive folder returns 404 rather than 403 when access is missing. |
-| Upload fails with a quota error | The folder is in a personal My Drive. The service account cannot own files there - move it to a Shared Drive. |
-| Upload fails with `Invalid grant` or `invalid_scope` | `GOOGLE_PRIVATE_KEY` is malformed (a truncated paste, or missing BEGIN/END lines), or the Drive API is not enabled on the project. |
-| Gallery is empty but the folder has images | Check the images are directly in the folder (not in subfolders) and are JPEG, PNG, WebP, GIF, or AVIF. HEIC is rejected because no browser can render it. |
-| A photo is missing but the folder has it | The sync copies a bounded batch per run. Wait for the next cron tick, or force a sync. |
-| `401 Invalid sync token` | `GALLERY_SYNC_TOKEN` is unset (the route is disabled) or the header does not match. |
-| Discord shows an error page after clicking "Sign in" | The chosen entry in `OAUTH_REDIRECT_URI` is not registered in the developer portal. Add it under OAuth2 -> Redirects, exactly. |
-| Sign-in succeeds but lands on the calendar | `/gallery/` is not in `OAUTH_REDIRECT_URI`, so the Worker fell back to the first entry. It must also be registered in the portal. |
+| Symptom                                              | Cause                                                                                                                                                                              |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `503 gallery not configured`                         | One of the three Drive values is missing. The response names which.                                                                                                                |
+| Sync says `Drive rejected the folder listing (404)`  | The folder id is wrong, the folder is not in a Shared Drive, or the service account was not added to it. A Shared Drive folder returns 404 rather than 403 when access is missing. |
+| Upload fails with a quota error                      | The folder is in a personal My Drive. The service account cannot own files there - move it to a Shared Drive.                                                                      |
+| Upload fails with `Invalid grant` or `invalid_scope` | `GOOGLE_PRIVATE_KEY` is malformed (a truncated paste, or missing BEGIN/END lines), or the Drive API is not enabled on the project.                                                 |
+| Gallery is empty but the folder has images           | Check the images are directly in the folder (not in subfolders) and are JPEG, PNG, WebP, GIF, or AVIF. HEIC is rejected because no browser can render it.                          |
+| A photo is missing but the folder has it             | The sync copies a bounded batch per run. Wait for the next cron tick, or force a sync.                                                                                             |
+| `401 Invalid sync token`                             | `GALLERY_SYNC_TOKEN` is unset (the route is disabled) or the header does not match.                                                                                                |
+| Discord shows an error page after clicking "Sign in" | The chosen entry in `OAUTH_REDIRECT_URI` is not registered in the developer portal. Add it under OAuth2 -> Redirects, exactly.                                                     |
+| Sign-in succeeds but lands on the calendar           | `/gallery/` is not in `OAUTH_REDIRECT_URI`, so the Worker fell back to the first entry. It must also be registered in the portal.                                                  |
 
 ## Behavior notes
 
@@ -1045,11 +1041,11 @@ are merged over the stored ones:
    by default. It is deliberately unconditional, because the list endpoint drops
    an event for two reasons (it completed, or it was removed) and cannot tell
    them apart, so without an audit signal the archive keeps both.
-   - an event that had **ended** is marked `completed`, so the calendar renders
-     it as history;
-   - an event that had **not ended** keeps its status, since marking it
-     `completed` would claim a meeting happened that never did;
-   - an already-`canceled` event keeps its status, which is styled differently.
+    - an event that had **ended** is marked `completed`, so the calendar renders
+      it as history;
+    - an event that had **not ended** keeps its status, since marking it
+      `completed` would claim a meeting happened that never did;
+    - an already-`canceled` event keeps its status, which is styled differently.
 4. **Malformed events are dropped** -- a record whose dates cannot be parsed
    can neither be reasoned about nor aged out.
 5. **Nothing is dropped for being old** unless `RETENTION_DAYS` is set. The
@@ -1172,18 +1168,18 @@ These are enforced in `worker/src/archiveSync.ts` and asserted in
 3. Set `ARCHIVE_CHANNEL_ID` in `wrangler.jsonc` and deploy.
 4. **Seed it.** Until you do, the channel is inert:
 
-   ```bash
-   curl -s https://<worker-url>/archive/health   # configured=true, seeded=false
-   curl -X POST -H "Authorization: Bearer <officer session token>" \
-        https://<worker-url>/manage/archive/seed
-   ```
+    ```bash
+    curl -s https://<worker-url>/archive/health   # configured=true, seeded=false
+    curl -X POST -H "Authorization: Bearer <officer session token>" \
+         https://<worker-url>/manage/archive/seed
+    ```
 
-   The seed computes the target set from KV + Discord's live list + the audit
-   log (never from KV alone, which may be stale), posts the missing events, then
-   verifies against the writes Discord confirmed (a read-back can only add ids,
-   never subtract them). It only sets the seeded flag if every target event is
-   confirmed. It is idempotent and resumable: running it again posts only what
-   is missing. It never deletes and never truncates.
+    The seed computes the target set from KV + Discord's live list + the audit
+    log (never from KV alone, which may be stale), posts the missing events, then
+    verifies against the writes Discord confirmed (a read-back can only add ids,
+    never subtract them). It only sets the seeded flag if every target event is
+    confirmed. It is idempotent and resumable: running it again posts only what
+    is missing. It never deletes and never truncates.
 5. Verify: `curl /archive/health` should report `authoritative: true`.
 
 ### Operations
@@ -1197,11 +1193,11 @@ These are enforced in `worker/src/archiveSync.ts` and asserted in
   the public calendar does not, since it has no business offering a control over
   an officer-only channel.
 
-  WARNING: **Message creates are rate limited** at roughly 5 per 5 seconds per
-  channel. A seed posting the whole history back-to-back WILL hit 429s, so
-  `withRetry` in `archiveDiscord.ts` honours Discord's `retry_after` and backs
-  off. This was discovered in production: the first seed reported "19 missing"
-  while actually posting 7, because throttled posts were counted as failures.
+    WARNING: **Message creates are rate limited** at roughly 5 per 5 seconds per
+    channel. A seed posting the whole history back-to-back WILL hit 429s, so
+    `withRetry` in `archiveDiscord.ts` honours Discord's `retry_after` and backs
+    off. This was discovered in production: the first seed reported "19 missing"
+    while actually posting 7, because throttled posts were counted as failures.
 - Deleting an event deletes its archive message. There are **no tombstones** --
   the team decided a deleted event should disappear, not linger as history.
 
@@ -1247,6 +1243,7 @@ third signal to fall back on. The practical impact is small -- such an event
 appears on the calendar as a past event, which is what it would look like had it
 happened -- and it is only reachable by deleting an already-finished event long
 after the fact.
+
 - Deleting or editing a message by hand IS an edit to the archive. That is
   intended: the channel is the truth. The one thing the next reconcile will undo
   is deleting the message of an event Discord still lists.
@@ -1290,13 +1287,13 @@ is configured) runs the reconcile and rebuilds the cache from the channel.
 
 ### Troubleshooting
 
-| Symptom | Cause |
-| --- | --- |
-| `/archive/health` says `seeded: false` | Seed never ran, or ran and did not verify. Re-run `POST /manage/archive/seed`. |
-| `authoritative: false` with `configured: true, seeded: true` | `OFFICERS_CHANNEL_ID` is blank, so classification is off. |
-| Seed returns 409 with a `missing` list | A post or edit failed (usually permissions). Grant `Send Messages`/`Manage Messages` and re-run. |
-| Seed returns 409 with `tooLarge` | An event's message exceeds Discord's 2000-char `content` limit (or 4096-char embed limit). The event is skipped, never truncated. |
-| `lastError` mentions `403` | The bot cannot read or write the channel. Check the channel overwrites. |
+| Symptom                                                      | Cause                                                                                                                             |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `/archive/health` says `seeded: false`                       | Seed never ran, or ran and did not verify. Re-run `POST /manage/archive/seed`.                                                    |
+| `authoritative: false` with `configured: true, seeded: true` | `OFFICERS_CHANNEL_ID` is blank, so classification is off.                                                                         |
+| Seed returns 409 with a `missing` list                       | A post or edit failed (usually permissions). Grant `Send Messages`/`Manage Messages` and re-run.                                  |
+| Seed returns 409 with `tooLarge`                             | An event's message exceeds Discord's 2000-char `content` limit (or 4096-char embed limit). The event is skipped, never truncated. |
+| `lastError` mentions `403`                                   | The bot cannot read or write the channel. Check the channel overwrites.                                                           |
 
 ## KV write budget
 
@@ -1343,10 +1340,10 @@ channel is still read only on a miss, and the cache write count is unchanged.
 It does add two scheduled writes, both on the 15-minute cron rather than on a
 request:
 
-| Write | Per run | Per day |
-| --- | --- | --- |
-| `events:v2` (mirror the reconciled set) | 1 | 96 |
-| `archive:status:v1` (timestamp, error, audit watermark) | 1 | 96 |
+| Write                                                   | Per run | Per day |
+| ------------------------------------------------------- | ------- | ------- |
+| `events:v2` (mirror the reconciled set)                 | 1       | 96      |
+| `archive:status:v1` (timestamp, error, audit watermark) | 1       | 96      |
 
 Total ~192/day. With the gallery cron (288), the events cache at a 180 s TTL
 (~480) and the archive's ~192, a busy day lands around 960 of the 1,000 allowed.
@@ -1360,7 +1357,7 @@ per-miss write would double 480 writes/day. This key is never written on a miss.
 
 ## Why not Discord webhooks?
 
-There is no way to *pull* guild events with an incoming webhook -- channel
+There is no way to _pull_ guild events with an incoming webhook -- channel
 webhooks are POST-only. Discord's "outgoing" Webhook Events (push events to
 your app over HTTP) do not include guild scheduled-event types in their event
 list. Scheduled-event create/update/delete events only exist on the Gateway

@@ -26,7 +26,7 @@ import { completeLoginFromUrl } from "../lib/loginRedirect";
  *
  * WHY IT REUSES THE CALENDAR'S SESSION. The Worker gates uploads on the same
  * `canCreateEvents` claim the calendar uses (see `worker/src/session.ts`), so an
- * officer signs in once and both write surfaces work. A second login system
+ * officer signs in once and both write surfaces work. A second login systems
  * would mean two tokens, two expiry rules, and two places to get the Discord
  * role check wrong.
  *

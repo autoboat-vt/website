@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="en">
     <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Documentation | AutoBoat at Virginia Tech</title>
         <meta
             name="description"
             content="Technical documentation for the AutoBoat team: build guides, ROS2 packages, firmware, and devcontainer setup."
-        />
+        >
         <!--
             LOADER PAGE for the Cloudflare-hosted documentation site.
 
@@ -45,10 +45,10 @@
             the Pages project is renamed, update both. src/test/lib/docsPlaceholder
             .test.ts asserts the two agree.
         -->
-        <meta name="robots" content="noindex, follow" />
-        <link rel="canonical" href="https://autoboat-docs.pages.dev/" />
-        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f0eee6" />
-        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1f1e1d" />
+        <meta name="robots" content="noindex, follow">
+        <link rel="canonical" href="https://autoboat-docs.pages.dev/">
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f0eee6">
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1f1e1d">
         <style>
             /* Self-contained on purpose: this page must not depend on the SPA's
                hashed assets, which change filename on every build. */
@@ -76,7 +76,8 @@
             body {
                 background: var(--bg);
                 color: var(--fg);
-                font-family: system-ui, -apple-system, "Segoe UI", Ubuntu, Arial, Helvetica, sans-serif;
+                font-family:
+                    system-ui, -apple-system, "Segoe UI", Ubuntu, Arial, Helvetica, sans-serif;
             }
 
             /* Full-viewport iframe. The docs site has its own navigation and theme
@@ -167,7 +168,9 @@
                     connection problem or a deploy in progress. You can open the same content
                     directly.
                 </p>
-                <a href="https://autoboat-docs.pages.dev/" id="fallback-primary">Open the docs site</a>
+                <a href="https://autoboat-docs.pages.dev/" id="fallback-primary"
+                    >Open the docs site</a
+                >
                 <a href="https://autoboat-vt.github.io/documentation/">GitHub Pages mirror</a>
             </div>
         </div>
@@ -191,7 +194,8 @@
                 }
                 // S3 302s a bare path to its trailing-slash form; normalize so the
                 // framed URL matches what MkDocs generated.
-                if (relative !== "" && relative.charAt(relative.length - 1) !== "/") relative += "/";
+                if (relative !== "" && relative.charAt(relative.length - 1) !== "/")
+                    relative += "/";
 
                 var canonicalUrl = DOCS_ORIGIN + relative;
                 var frameSrc = canonicalUrl + window.location.search + window.location.hash;

@@ -8,16 +8,23 @@
     },
     "files": {
         "includes": [
-            "**",
-            "!**/dist",
-            "!**/node_modules",
-            "!**/coverage",
-            "!public",
-            "!external",
-            "!**/*.sh",
-            "!**/*.svg",
-            "!**/package-lock.json",
-            "!**/bun.lock"
+            "**/*.js",
+            "**/*.mjs",
+            "**/*.jsx",
+            "**/*.ts",
+            "**/*.tsx",
+            "**/*.css",
+            "**/*.scss",
+            "**/*.html",
+            "**/*.md",
+            "**/*.mdx",
+            "**/*.yml",
+            "**/*.yaml",
+            "**/*.json",
+            "**/*.jsonc",
+            "!public/**/*",
+            "!node_modules/**/*",
+            "!external/**/*"
         ]
     },
     "formatter": {
@@ -39,19 +46,25 @@
     "javascript": {
         "formatter": {
             "quoteStyle": "double",
+            "jsxQuoteStyle": "double",
             "semicolons": "always",
             "trailingCommas": "all",
             "arrowParentheses": "always",
-            "jsxQuoteStyle": "double"
+            "bracketSpacing": true
+        }
+    },
+    "html": {
+        "experimentalFullSupportEnabled": true,
+        "formatter": {
+            "enabled": true
         }
     },
     "css": {
         "parser": {
             "tailwindDirectives": true
-        },
-        "formatter": {
-            "enabled": true,
-            "quoteStyle": "double"
         }
+    },
+    "assist": {
+        "enabled": true
     }
 }

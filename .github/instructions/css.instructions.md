@@ -1,4 +1,5 @@
 ---
+
 description: "Use when editing src/app.css, writing Tailwind utility classes, debugging CSS cascade/layer issues, overriding inline utilities, writing biome-ignore comments in CSS, or working on the transform: scale() image-zoom pattern. Covers Tailwind v4 layer order, the utilities-beats-components gotcha, !important layer reversal, shorthand syntax, app.css file structure, and the scale-affects-descendants footgun."
 applyTo: "src/app.css, src/components/BoatDetails.tsx, src/pages/Fleet.tsx"
 ---
@@ -15,6 +16,7 @@ Tailwind v4 establishes layer order: `theme, base, utilities`. Custom CSS in `@l
 # Tailwind v4 shorthand syntax
 
 Use the shorthand forms, not bracket notation:
+
 - `border-black/6` not `border-black/[0.06]`
 - `max-w-275` not `max-w-[1100px]`
 - `aspect-4/3` not `aspect-[4/3]`
@@ -29,6 +31,7 @@ Applying `transform: scale(s)` to a container scales ALL descendants (images, te
 # CSS organization in `src/app.css`
 
 The file has a fixed structure - keep new CSS in the right slot:
+
 - `@custom-variant dark` (line ~13) - defines the `dark:` variant as a class strategy (`.dark` on `<html>`), NOT `prefers-color-scheme`. The `useTheme` hook toggles the `.dark` class.
 - `:root` (line ~19) - static CSS custom properties (e.g., `--vt-maroon`, `--vt-burntOrange`, `--vt-impactOrange`).
 - `@theme` (line ~27) - Tailwind theme tokens (light defaults). Dark-mode overrides live in a separate `.dark {}` block below. Adding a token here makes a `bg-*` / `text-*` / `border-*` utility available.
@@ -47,8 +50,12 @@ When one of several variants tints the same element differently (e.g. the calend
 :where(.calendar-event, .calendar-day-dot) {
     --subteam-color: var(--subteam-default);
 }
-.calendar-event { border-left: 2px solid var(--subteam-color); }
-.subteam--software { --subteam-color: var(--subteam-software); }
+.calendar-event {
+    border-left: 2px solid var(--subteam-color);
+}
+.subteam--software {
+    --subteam-color: var(--subteam-software);
+}
 ```
 
 - **Declare the default through `:where()`.** A plain `.calendar-event { --subteam-color: ... }` ties with `.subteam--software` at (0,1,0), so which one wins depends on which block comes first in the file - it works until someone reorders, then silently breaks. `:where()` drops the default to (0,0,0) and makes the variant always win.

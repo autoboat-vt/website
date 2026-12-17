@@ -1,4 +1,5 @@
 ---
+
 description: "Use when writing or running Jest tests, troubleshooting test mocks for leaflet/react-leaflet, or debugging 'document is not defined' errors in tests. Covers jest.config.js, the react-leaflet mock architecture, moduleNameMapper patterns, setup.ts polyfills, and the VS Code runTests tool gotcha."
 applyTo: "src/test/**, jest.config.js"
 ---
@@ -22,16 +23,17 @@ applyTo: "src/test/**, jest.config.js"
 - Transform: `@swc/jest` with `parser.syntax: "typescript"`, `tsx: true`, `react.runtime: "automatic"`, `module.type: "es6"`.
 - `extensionsToTreatAsEsm: [".ts", ".tsx"]` - ESM in tests.
 - `moduleNameMapper` (NOT `jest.mock()` hoisting - unreliable under SWC ESM):
-  - `\.(css|less|sass|scss)$` -> `styleMock.js`
-  - `\.(jpg|jpeg|png|gif|svg|webp|avif)$` -> `fileMock.js`
-  - `^react-leaflet$` -> `react-leaflet.tsx` mock
-  - `^leaflet$` -> `leaflet.ts` mock
-  - `^../components/BoatMarker$` AND `^../../components/BoatMarker$` -> `BoatMarker.tsx` mock (both relative depths, because test files live at different depths under `src/test/`)
+    - `\.(css|less|sass|scss)$` -> `styleMock.js`
+    - `\.(jpg|jpeg|png|gif|svg|webp|avif)$` -> `fileMock.js`
+    - `^react-leaflet$` -> `react-leaflet.tsx` mock
+    - `^leaflet$` -> `leaflet.ts` mock
+    - `^../components/BoatMarker$` AND `^../../components/BoatMarker$` -> `BoatMarker.tsx` mock (both relative depths, because test files live at different depths under `src/test/`)
 - `setupFilesAfterEnv: ["<rootDir>/src/test/setup.ts"]` - polyfills `TextEncoder`/`TextDecoder` (react-router dev bundle) and `window.matchMedia`.
 
 ## Test mock architecture
 
 The `react-leaflet` mock (`src/test/__mocks__/react-leaflet.tsx`) stubs the entire react-leaflet surface because Leaflet needs a real layout engine and doesn't run cleanly in jsdom. Stubs render plain `<div>` elements tagged with `data-testid` so tests can assert which layers were placed on the map:
+
 - `MapContainer` -> `<div data-testid="map-container">`
 - `TileLayer` -> `<div data-testid="tile-layer" />`
 - `Polyline` -> `<div data-testid="polyline" data-positions={JSON.stringify(positions)} />`

@@ -15,6 +15,7 @@
         "format": "biome format --config-path=./biome.json --write .",
         "check": "biome check --config-path=./biome.json .",
         "check:write": "biome check --config-path=./biome.json --write .",
+        "tw:lint": "tailwind-lint --config ./src/app.css --auto",
         "sync-docs-paths": "node scripts/sync-docs-paths.mjs"
     },
     "dependencies": {
@@ -44,7 +45,9 @@
         "@vitejs/plugin-react": "latest",
         "jest": "latest",
         "jest-environment-jsdom": "latest",
+        "tailwind-lint": "latest",
         "tailwindcss": "latest",
+        "tsx": "latest",
         "typescript": "latest",
         "vite": "latest",
         "wrangler": "latest"

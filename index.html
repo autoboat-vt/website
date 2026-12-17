@@ -101,23 +101,23 @@
     </head>
     <body>
         <script>
-            // Apply theme before first paint to avoid FOUC.
-            // Also sets color-scheme so native UI (scrollbars, form controls)
-            // matches the theme immediately, before CSS loads.
-            // Order: saved preference > system preference > light.
-            (() => {
-                let stored = null;
-                try {
-                    stored = localStorage.getItem("autoboat-theme");
-                } catch {
-                    // Storage blocked (private mode / site data disabled).
-                }
-                const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-                const dark = stored ? stored === "dark" : prefersDark;
-                const root = document.documentElement;
-                root.style.colorScheme = dark ? "dark" : "light";
-                if (dark) root.classList.add("dark");
-            })();
+        // Apply theme before first paint to avoid FOUC.
+        // Also sets color-scheme so native UI (scrollbars, form controls)
+        // matches the theme immediately, before CSS loads.
+        // Order: saved preference > system preference > light.
+        (() => {
+            let stored = null;
+            try {
+                stored = localStorage.getItem("autoboat-theme");
+            } catch {
+                // Storage blocked (private mode / site data disabled).
+            }
+            const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+            const dark = stored ? stored === "dark" : prefersDark;
+            const root = document.documentElement;
+            root.style.colorScheme = dark ? "dark" : "light";
+            if (dark) root.classList.add("dark");
+        })();
         </script>
         <div id="root"></div>
         <script type="module" src="/src/main.tsx"></script>

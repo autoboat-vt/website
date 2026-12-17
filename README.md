@@ -6,21 +6,21 @@ React + TypeScript + Vite site for Virginia Tech's AutoBoat team, styled with Ta
 
 ## Routes
 
-| Path           | Page          |
-| -------------- | ------------- |
-| `/`            | About (Home)  |
-| `/ourteam`     | Meet the Team |
-| `/fleet`       | Our Fleet     |
-| `/sponsors`    | Sponsors      |
-| `/other-pages` | Other Pages   |
-| `/live`        | Live Boat Map |
-| `/metrics`     | Server Metrics |
-| `/calendar`    | Calendar      |
-| `/gallery`     | Gallery       |
-| `/games`       | Games (hub)   |
-| `/games/word-guess` | Word Guess (game) |
-| `/games/block-drop` | Block Drop (game) |
-| `/games/2048` | 2048 (game) |
+| Path                 | Page               |
+| -------------------- | ------------------ |
+| `/`                  | About (Home)       |
+| `/ourteam`           | Meet the Team      |
+| `/fleet`             | Our Fleet          |
+| `/sponsors`          | Sponsors           |
+| `/other-pages`       | Other Pages        |
+| `/live`              | Live Boat Map      |
+| `/metrics`           | Server Metrics     |
+| `/calendar`          | Calendar           |
+| `/gallery`           | Gallery            |
+| `/games`             | Games (hub)        |
+| `/games/word-guess`  | Word Guess (game)  |
+| `/games/block-drop`  | Block Drop (game)  |
+| `/games/2048`        | 2048 (game)        |
 | `/games/minesweeper` | Minesweeper (game) |
 
 Per-route `<title>`, description, canonical URL, and social tags all come from

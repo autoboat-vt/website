@@ -1,4 +1,5 @@
 ---
+
 description: "Use when working on the Cloudflare Worker in worker/ that serves Discord guild scheduled events: the /events, /officers/*, /calendar.ics and /audiences routes, the Discord archive channel that is the authoritative event store (message format, seeded flag, cron reconcile, /archive/health), KV as a cache, the KV write budget, audience gating by Discord channel, wrangler.jsonc vars and secrets, the ?channels= query, .ics serialization, rrule conversion, the in-description cancellation convention, and officer event creation/deletion over Discord OAuth. The month grid, modal, map, subteam picker and client-side expansion live in calendar.instructions.md."
 applyTo: "worker/**, src/test/worker/**, src/components/EventCreator.tsx, src/lib/eventManage.ts, src/test/components/EventCreator.test.tsx"
 ---
@@ -129,7 +130,7 @@ soon as it happens.
 
 WARNING: **Nothing on the website filters past events, and nothing should.**
 `publicEvents()` filters by audience only; `expandRecurrences()` clips only
-*cancelled* series; the month grid renders any occurrence in the visible
+_cancelled_ series; the month grid renders any occurrence in the visible
 window. If past events are missing, they were never in the payload. Do not
 "fix" this client-side by widening the render window -- the data is gone by
 then. A recurring event's base `scheduled_start_time` also rolls forward and is
@@ -185,11 +186,11 @@ OVER the stored ones:
    unconditional on purpose: Discord drops an event from the list for exactly
    two reasons (it completed, or it was removed) and the LIST endpoint cannot
    tell them apart, so the archive keeps both when there is no audit signal.
-   - an event that had **ended** is marked `completed` so the calendar renders
-     it as history (`asArchived`);
-   - an event that had **not ended** keeps its status -- marking it `completed`
-     would claim a meeting happened that never did;
-   - an already-`canceled` status is preserved, since it is styled differently.
+    - an event that had **ended** is marked `completed` so the calendar renders
+      it as history (`asArchived`);
+    - an event that had **not ended** keeps its status -- marking it `completed`
+      would claim a meeting happened that never did;
+    - an already-`canceled` status is preserved, since it is styled differently.
 4. **Malformed events are dropped** -- a record whose dates cannot be parsed can
    neither be reasoned about nor aged out, so it can never be pruned.
 5. **Nothing is dropped for being old** unless `RETENTION_DAYS` is set. The
@@ -234,7 +235,7 @@ are 100,000 and are never the constraint). A cache MISS is what costs a write, s
 writes/day = (86400 / TTL) * writes-per-miss-to-KV
 ```
 
-This was hit in production. The original config used a 60 s TTL *and* wrote two
+This was hit in production. The original config used a 60 s TTL _and_ wrote two
 keys per miss (`events:v2` + a `channels:v1` cache the event path no longer
 needed), giving ~2,880 writes/day -- roughly 3x the limit. It fails **badly**: a
 rejected write means the entry never lands, so every subsequent request is also a
@@ -298,18 +299,18 @@ event.channel_id === OFFICERS_CHANNEL_ID ? "officer" : "public"
 - WARNING: **Classification needs no channel list at all** -- it is a string
   comparison. Two consequences: a Discord hiccup on `GET /guilds/{id}/channels`
   can no longer degrade the filter (the old category rule leaked in that case), and
-  a *second* officer channel would be public until its id replaced the configured
+  a _second_ officer channel would be public until its id replaced the configured
   one.
-- WARNING: **The policy is fail-open** (the team's explicit choice: *"i want all subteam
+- WARNING: **The policy is fail-open** (the team's explicit choice: _"i want all subteam
   events and general member events to be public, just the officer events need to
-  be hidden"*). Only the one officer channel is internal; everything else,
+  be hidden"_). Only the one officer channel is internal; everything else,
   including an unrecognised channel, is public. The consequence to remember: a
-  *new officer channel is public until configured*. A fail-closed policy would
+  _new officer channel is public until configured_. A fail-closed policy would
   invert that but would silently erase real events from the site whenever a
   channel went unregistered, which is the likelier day-to-day failure.
 - WARNING: **Filtering happens BEFORE the KV write**, so a newly-hidden event can never
   be served from a warm cache that predates the change. Don't move the filter into
-  the route handlers. When the config is *unconfigured*, the write is skipped
+  the route handlers. When the config is _unconfigured_, the write is skipped
   entirely -- everything classifies as public in that state, and persisting that
   would poison the cache for a later, correctly-configured request.
 - WARNING: **The KV cache stores the FULL set**, and each route filters in memory.
@@ -345,14 +346,14 @@ event.channel_id === OFFICERS_CHANNEL_ID ? "officer" : "public"
   realizing it carries no auth. `Officers.test.tsx` guards the compensating
   invariant: the path must stay out of `Header.tsx` `NAV_LINKS`, `OtherPages.tsx`
   `FEATURE_PAGES`, and the README routes table.
-- WARNING: **Two different `/officers` paths, and they are unrelated.** The *page* is
-  `/calendar/officers` (nested under the public `/calendar`). The *Worker API
-  routes* are `<worker-url>/officers/events` and `/officers/calendar.ics` -- an
+- WARNING: **Two different `/officers` paths, and they are unrelated.** The _page_ is
+  `/calendar/officers` (nested under the public `/calendar`). The _Worker API
+  routes_ are `<worker-url>/officers/events` and `/officers/calendar.ics` -- an
   origin-level path on the Worker itself, independent of the site's routing.
   Renaming one is not a reason to rename the other, and neither implies the
   other is public.
 - The bot needs `VIEW_CHANNEL` on every channel it classifies. The bot having
-  broader visibility than members is safe *only* because this filter exists --
+  broader visibility than members is safe _only_ because this filter exists --
   without it, `GET /guilds/{id}/scheduled-events` returns officer events and the
   Worker publishes them. That is exactly what was happening before this change
   landed.
@@ -479,7 +480,7 @@ pre-serialized RRULE string:
 ```
 
 `worker/src/recurrence.ts` (`formatRecurrenceRule`) converts it into an RFC 5545
-RRULE *body* (no leading `RRULE:`) once, at the Worker boundary, so the website
+RRULE _body_ (no leading `RRULE:`) once, at the Worker boundary, so the website
 (`expandRecurrences`, which prepends `RRULE:` and calls `rrulestr` with the
 event's base `scheduled_start_time`) and the `.ics` feed share one conversion and
 cannot drift apart. The client's `CalendarEvent.recurrenceRule` is that
@@ -568,15 +569,15 @@ keep the parser and both consumers in sync:
 - **Lists on one line**: the team writes several dates in a single note, mixing a
   bare year with a comma-before-year across items:
 
-  ```
-  Cancelled: October 11th 2026, November 3rd, 2026
-  ```
+    ```
+    Cancelled: October 11th 2026, November 3rd, 2026
+    ```
 
-  Separators are not parsed specially -- the month-name and ISO patterns are
-  simply matched globally across the line, so commas, semicolons, and `and` all
-  work, as does mixing month-name and ISO forms in one list. A year applies only
-  to the item it trails; later items without one fall back to the reference year.
-  Duplicates are collapsed, so repeating a date across items or lines is harmless.
+    Separators are not parsed specially -- the month-name and ISO patterns are
+    simply matched globally across the line, so commas, semicolons, and `and` all
+    work, as does mixing month-name and ISO forms in one list. A year applies only
+    to the item it trails; later items without one fall back to the reference year.
+    Duplicates are collapsed, so repeating a date across items or lines is harmless.
 - **Validation**: impossible dates (Feb 30, month 13, non-leap Feb 29) are dropped
   individually rather than failing the whole line. Malformed input never throws; a
   bad note must not take down the calendar.
@@ -642,12 +643,12 @@ silently disappear.
 
 The path is:
 
-| Stage | Code | What happens |
-| --- | --- | --- |
-| Create | `eventCreate.ts` | `stopOn` (`YYYY-MM-DD`) is validated (real date, requires `recurrence`, not before the start date in team-local terms) and appended to the description via `withStopOnLine`. The recurrence rule is NOT given an `end`. |
-| Read | `events.ts` `toCalendarEvent` | `parseStopOnBound` turns the note into an `UNTIL`, and `withUntil` attaches it to the converted RRULE body. `stopOn` is exposed on the `CalendarEvent` so the UI can name the chosen date. |
-| Note removal | `stripStopOnNote` | The `Stop-On:` line is stripped from the description, exactly like a `Cancelled:` note. `src/lib/discord.ts` (`fetchEvents`) ALSO runs both strippers on every event, so a site deploy that lands ahead of a Worker deploy still renders a clean body. |
-| Consumers | `expandRecurrences` / `ics.ts` | Nothing extra -- both already honour `UNTIL`. |
+| Stage        | Code                           | What happens                                                                                                                                                                                                                                           |
+| ------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Create       | `eventCreate.ts`               | `stopOn` (`YYYY-MM-DD`) is validated (real date, requires `recurrence`, not before the start date in team-local terms) and appended to the description via `withStopOnLine`. The recurrence rule is NOT given an `end`.                                |
+| Read         | `events.ts` `toCalendarEvent`  | `parseStopOnBound` turns the note into an `UNTIL`, and `withUntil` attaches it to the converted RRULE body. `stopOn` is exposed on the `CalendarEvent` so the UI can name the chosen date.                                                             |
+| Note removal | `stripStopOnNote`              | The `Stop-On:` line is stripped from the description, exactly like a `Cancelled:` note. `src/lib/discord.ts` (`fetchEvents`) ALSO runs both strippers on every event, so a site deploy that lands ahead of a Worker deploy still renders a clean body. |
+| Consumers    | `expandRecurrences` / `ics.ts` | Nothing extra -- both already honour `UNTIL`.                                                                                                                                                                                                          |
 
 Label accepted: `Stop on` / `Stops on` / `Stop-On` / `Repeat until`, case
 insensitive, `:` `-` or a dash. A bare date with no label is ignored, so prose
@@ -710,7 +711,7 @@ DELETE /manage/events/{id} -> { ok }                      (bearer token)
 
 - WARNING: **The gate is `worker/src/permissions.ts` and it is the ONLY gate.** Events
   are created with the BOT's token, which holds `MANAGE_EVENTS`, so Discord
-  enforces the *bot's* permissions and will create an event for any caller that
+  enforces the _bot's_ permissions and will create an event for any caller that
   reaches `POST /manage/events`. The Worker therefore checks
   `GET /users/@me/guilds` for `MANAGE_EVENTS` / `ADMINISTRATOR` / guild ownership
   and puts the decision in a **signed** token (`canCreateEvents`).
@@ -782,7 +783,7 @@ DELETE /manage/events/{id} -> { ok }                      (bearer token)
 
 ## No-webhook constraint
 
-Discord incoming webhooks are POST-only on a channel -- they cannot *pull* guild
+Discord incoming webhooks are POST-only on a channel -- they cannot _pull_ guild
 events. Discord's "outgoing" Webhook Events (push to your app over HTTP) do not
 include any `GUILD_SCHEDULED_EVENT_*` types in their event list. Scheduled-event
 create/update/delete events only exist on the Gateway (persistent bot WebSocket
@@ -1077,7 +1078,7 @@ NOTE: redeploying does NOT disturb the secrets -- Cloudflare secrets survive
   `OFFICERS_CHANNEL_ID` means "no officer channel" rather than falling back to the
   default, and first-id-wins), the default id's snowflake shape,
   `audienceForChannel` (officer for the configured channel, public for
-  subteam/general/no-parent/unknown/null, that a channel merely *containing* the
+  subteam/general/no-parent/unknown/null, that a channel merely _containing_ the
   id is not officer, and that an **empty channel list still hides officer
   events**), `isOfficerEvent`, `listChannels`, and `listCategories`.
 - `src/test/worker/audience-filter.test.ts` -- the classification seam through

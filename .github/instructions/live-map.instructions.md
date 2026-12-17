@@ -1,4 +1,5 @@
 ---
+
 description: "Use when working on the live boat map, polling logic, boat selection, map centering, BoatMarker/BoatPanel/BoatDetails/Waypoints/TrendPlot components, or the useBoatHistory hook. Covers polling cadence, in-flight cancellation, visibility-aware polling, boat selection state, CenterOnFirstData/RecenterOnTrigger/ScaleControl patterns, MapTiler tiles, and the react-leaflet Marker rotationAngle imperative-update gotcha."
 applyTo: "src/pages/LiveMap.tsx, src/components/BoatMarker.tsx, src/components/BoatPanel.tsx, src/components/BoatDetails.tsx, src/components/BoatTrends.tsx, src/components/Waypoints.tsx, src/components/TrendPlot.tsx, src/hooks/useBoatHistory.ts"
 ---

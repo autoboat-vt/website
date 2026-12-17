@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import BlockDrop, {
     type ActivePiece,
     actionForKey,
@@ -13,12 +13,14 @@ import BlockDrop, {
     levelFor,
     makeBag,
     mergePiece,
+    NEXT_PREVIEW_COUNT,
     ROTATIONS,
     ROWS,
     rotateCells,
     scoreLines,
     stepGravity,
     tryRotate,
+    tryRotateCcw,
 } from "../../../components/games/BlockDrop";
 import { BLOCK_DROP_BEST_KEY } from "../../../components/games/gameStorage";
 
@@ -549,13 +551,24 @@ describe("tryRotate wall kicks", () => {
         expect(collides(board, verticalI)).toBe(false);
         expect(tryRotate(verticalI, board)).toEqual(verticalI);
     });
+    test("tryRotateCcw rotates counter-clockwise with wall kicks", () => {
+        const board = emptyBoard();
+        const verticalI: ActivePiece = { piece: 0, rotation: 1, row: 4, col: COLS - 2 };
+        const ccw = tryRotateCcw(verticalI, board);
+        expect(ccw.rotation).toBe(0);
+        expect(ccw.col).toBe(COLS - 4);
+        expect(collides(board, ccw)).toBe(false);
+    });
 });
 
-describe("hold key binding", () => {
-    test("c, C, and Shift map to hold; Enter still returns null", () => {
+describe("hold and rotation key bindings", () => {
+    test("c, C, and Shift map to hold; z maps to rotateCcw; x maps to rotate; Enter returns null", () => {
         expect(actionForKey("c")).toBe("hold");
         expect(actionForKey("C")).toBe("hold");
         expect(actionForKey("Shift")).toBe("hold");
+        expect(actionForKey("z")).toBe("rotateCcw");
+        expect(actionForKey("Z")).toBe("rotateCcw");
+        expect(actionForKey("x")).toBe("rotate");
         expect(actionForKey("Enter")).toBeNull();
     });
 });
@@ -563,15 +576,20 @@ describe("hold key binding", () => {
 describe("BlockDrop upgrade UI", () => {
     afterEach(() => {
         localStorage.clear();
+        jest.useRealTimers();
     });
 
-    test("renders Hold, Best, three Next previews, and a Sound toggle", () => {
+    test("renders Hold, Best, five Next previews, level progress meter, and a Sound toggle", () => {
         render(<BlockDrop />);
         expect(screen.getByRole("heading", { name: "Hold" })).toBeDefined();
         expect(screen.getByRole("heading", { name: "Best" })).toBeDefined();
         expect(screen.getByRole("button", { name: "Sound off" })).toBeDefined();
+        expect(screen.getByLabelText("Level progress: 0 of 10 lines")).toBeDefined();
         const previews = document.querySelectorAll(".block-drop__preview-slot");
-        expect(previews).toHaveLength(3);
+        expect(previews).toHaveLength(NEXT_PREVIEW_COUNT);
+        expect(document.querySelectorAll(".block-drop__wing--next .block-drop__cell--filled")).toHaveLength(
+            NEXT_PREVIEW_COUNT * 4,
+        );
     });
 
     test("shows a ghost piece on the board after starting", () => {
@@ -580,13 +598,15 @@ describe("BlockDrop upgrade UI", () => {
         expect(document.querySelectorAll(".block-drop__cell--ghost").length).toBeGreaterThan(0);
     });
 
-    test("clicking Hold holds the piece and disables the Hold control until lock", () => {
+    test("clicking Hold holds the piece, dims the Hold slot, and disables Hold until lock", () => {
         render(<BlockDrop />);
         fireEvent.click(screen.getByRole("button", { name: "Start game" }));
         const holdButton = screen.getByRole("button", { name: /Hold/ });
         expect(holdButton).toBeEnabled();
+        expect(document.querySelector(".block-drop__wing-well--used")).toBeNull();
         fireEvent.click(holdButton);
         expect(screen.getByRole("button", { name: /Hold/ })).toBeDisabled();
+        expect(document.querySelector(".block-drop__wing-well--used")).not.toBeNull();
     });
 
     test("persists the high score to localStorage after a hard drop", () => {
@@ -606,5 +626,61 @@ describe("BlockDrop upgrade UI", () => {
         const before = board.innerHTML;
         fireEvent.keyDown(sound, { key: " " });
         expect(board.innerHTML).toBe(before);
+    });
+
+    test("swiping up on the board holds the active piece", () => {
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        const board = screen.getByRole("img", { name: "Block Drop board" });
+        fireEvent.pointerDown(board, { clientX: 100, clientY: 120 });
+        fireEvent.pointerMove(board, { clientX: 102, clientY: 60 });
+        fireEvent.pointerUp(board, { clientX: 102, clientY: 60 });
+        expect(screen.getByRole("button", { name: /Hold/ })).toBeDisabled();
+        expect(document.querySelector(".block-drop__wing-well--used")).not.toBeNull();
+    });
+
+    test("dragging horizontally on the board shifts the piece without rotating on release", () => {
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        const board = screen.getByRole("img", { name: "Block Drop board" });
+        const startHtml = board.innerHTML;
+        fireEvent.pointerDown(board, { clientX: 100, clientY: 100 });
+        fireEvent.pointerMove(board, { clientX: 124, clientY: 100 });
+        const shiftedHtml = board.innerHTML;
+        expect(shiftedHtml).not.toBe(startHtml);
+        fireEvent.pointerUp(board, { clientX: 124, clientY: 100 });
+        expect(board.innerHTML).toBe(shiftedHtml);
+    });
+
+    test("touch pad repeat slides while held and avoids double-firing on trailing click", () => {
+        jest.useFakeTimers();
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        const board = screen.getByRole("img", { name: "Block Drop board" });
+        const leftBtn = screen.getByRole("button", { name: "Move left" });
+
+        // Quick tap: pointerDown moves once, pointerUp + click must not move twice.
+        const beforeTap = board.innerHTML;
+        fireEvent.pointerDown(leftBtn, { pointerType: "touch", button: 0 });
+        const afterDown = board.innerHTML;
+        expect(afterDown).not.toBe(beforeTap);
+        fireEvent.pointerUp(leftBtn, { pointerType: "touch" });
+        fireEvent.click(leftBtn);
+        expect(board.innerHTML).toBe(afterDown);
+
+        // Hold past DAS (140ms) + ARR (48ms): piece continues moving left cleanly.
+        const rightBtn = screen.getByRole("button", { name: "Move right" });
+        fireEvent.pointerDown(rightBtn, { pointerType: "touch", button: 0 });
+        const afterHoldStart = board.innerHTML;
+        act(() => {
+            jest.advanceTimersByTime(200);
+        });
+        expect(board.innerHTML).not.toBe(afterHoldStart);
+        fireEvent.pointerLeave(rightBtn, { pointerType: "touch" });
+        const afterRelease = board.innerHTML;
+        act(() => {
+            jest.advanceTimersByTime(150);
+        });
+        expect(board.innerHTML).toBe(afterRelease);
     });
 });

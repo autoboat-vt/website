@@ -1,4 +1,5 @@
 ---
+
 description: "Use when working on the calendar page UI: the month grid, the mobile day-cell/agenda branch, the month-nav header, the Subscribe and Filter dropdowns, per-subteam event colors, the event detail modal, the embedded event location map, or the client-side Discord events client and RRULE expansion. Covers the page component pattern, buildMonthGrid, the 700px markup branch, the dropdown panel anchors, the shared subteam--<slug> color class, expandRecurrences, describeRecurrence, and route wiring. The Worker, KV cache, audience gating, .ics serialization and officer event management live in discord-events.instructions.md."
 applyTo: "src/pages/Calendar.tsx, src/pages/Officers.tsx, src/components/CalendarSubscribe.tsx, src/components/CalendarFilter.tsx, src/components/EventModal.tsx, src/components/EventMap.tsx, src/components/calendarDropdown.ts, src/lib/discord.ts, src/lib/eventChannels.ts, src/app.css, src/test/pages/Calendar.test.tsx, src/test/pages/Officers.test.tsx, src/test/components/CalendarSubscribe.test.tsx, src/test/components/CalendarFilter.test.tsx, src/test/components/EventModal.test.tsx, src/test/components/EventMap.test.tsx, src/test/lib/discord.test.ts, src/test/lib/eventChannels.test.ts, src/test/lib/feedUrls.test.ts"
 ---
@@ -179,7 +180,7 @@ Consequences to preserve:
   sideways: `transform: translateX(-50%) translateY(8px)`.
 - The panel width `min(25rem, 100%)`: at desktop it caps at a readable 25rem; on
   mobile `100%` resolves against the header so it can never overflow the viewport.
-  Anchoring to the *toggle* instead fails on mobile, where the toggle sits mid-row
+  Anchoring to the _toggle_ instead fails on mobile, where the toggle sits mid-row
   and a left-extending panel runs off screen.
 - `.calendar-subscribe` is `display: inline-flex` so it sits inline in the
   wrapping `.calendar-header__controls` group without stretching it.
@@ -414,10 +415,10 @@ passed even with the import disabled.
 - `fetchEvents` **derives `isRecurring` from `recurrenceRule`** rather than trusting the flag. The two fields are redundant, so a payload where they disagree would otherwise render an event chip as recurring while its occurrences collapse to one. Don't "simplify" this back to reading `isRecurring` directly.
 - `CalendarEvent.channelId` is **optional** (`channelId?: string | null`) so `isCalendarEvent` still accepts an older Worker's payload; `channelKeyFor` falls back to the Other bucket.
 - `extractLocationFromDescription(description)` -- returns `{ location, description }`: pulls the location out of an explicit labeled line and strips that line from the description so the modal doesn't render it twice.
-  - WARNING: **The ONLY accepted form is a labeled line.** The value must be on a line matching `/^\s*(?:location|where)\s*[:\u2013\u2014-]\s*(.+)$/i` (so `Location: Lavery Hall 335`, `Where: **Lavery Hall 335**`, `Location - ...` all work; leading markdown emphasis is stripped from the value). Anything else means **there is no location**. This is an explicit team contract, quoted from the maintainer: *"the location will only ever be formatted like `Location: Example Location or a link` / if its not in this format, there is no location"*.
-  - Do **not** reintroduce a "first bold span" fallback or any similar guess. A bare bold span carries no signal -- the team bolds the venue (`**Lavery Hall 335**`) but also bolds emphasis (`**This event is completely optional.**`). A previous heuristic gate (`looksLikeLocation()`, a word-list + punctuation filter) was written to contain that class of bug and then **deleted** when the maintainer confirmed the labeled-only contract; guessing is now out of scope, not merely guarded. A heuristic false negative also silently hid real venues, which the explicit label never does.
-  - A labeled line with an empty value (`Location:`) yields `location: null`, and the line is still removed from the description.
-- `isLocationUrl(location)` -- `true` only when the whole trimmed value is a bare `http(s)://` URL (so `https://us02web.zoom.us/j/123`, but not `www.example.com`, `https://` with no host, or `see https://example.com`). The location value is a *place* or a *link*; `EventModal` uses this to render links as a `target="_blank"` anchor and to **skip the Nominatim geocode + embedded map** for them -- a URL can never resolve spatially, so geocoding one is a wasted request per modal open.
+    - WARNING: **The ONLY accepted form is a labeled line.** The value must be on a line matching `/^\s*(?:location|where)\s*[:\u2013\u2014-]\s*(.+)$/i` (so `Location: Lavery Hall 335`, `Where: **Lavery Hall 335**`, `Location - ...` all work; leading markdown emphasis is stripped from the value). Anything else means **there is no location**. This is an explicit team contract, quoted from the maintainer: _"the location will only ever be formatted like `Location: Example Location or a link` / if its not in this format, there is no location"_.
+    - Do **not** reintroduce a "first bold span" fallback or any similar guess. A bare bold span carries no signal -- the team bolds the venue (`**Lavery Hall 335**`) but also bolds emphasis (`**This event is completely optional.**`). A previous heuristic gate (`looksLikeLocation()`, a word-list + punctuation filter) was written to contain that class of bug and then **deleted** when the maintainer confirmed the labeled-only contract; guessing is now out of scope, not merely guarded. A heuristic false negative also silently hid real venues, which the explicit label never does.
+    - A labeled line with an empty value (`Location:`) yields `location: null`, and the line is still removed from the description.
+- `isLocationUrl(location)` -- `true` only when the whole trimmed value is a bare `http(s)://` URL (so `https://us02web.zoom.us/j/123`, but not `www.example.com`, `https://` with no host, or `see https://example.com`). The location value is a _place_ or a _link_; `EventModal` uses this to render links as a `target="_blank"` anchor and to **skip the Nominatim geocode + embedded map** for them -- a URL can never resolve spatially, so geocoding one is a wasted request per modal open.
 - `expandRecurrences(events, from, to, now?)` -- expands every RRULE event into concrete occurrences inside `[from, to]`. Malformed RRULEs fall back to a single occurrence at the base start. `now` is injectable (defaults to `new Date()`) solely so the cancelled-series clip is deterministic under test; `Calendar.tsx` passes its tracked `now` state so the clip follows the same clock as the "today" highlight.
 - `describeRecurrence(event)` -- renders the human-readable repeat line shown in `EventModal` under the date/time row (see below).
 - `discordEventUrl(event)` -- `https://discord.com/channels/<guildId>/<eventId>`.
@@ -438,11 +439,11 @@ length.
 **Per-occurrence cancellation.** The parser and its outputs live in the Worker;
 the website's job is to RENDER a cancelled occurrence rather than hide it:
 
-| Consumer | Behaviour | Why |
-| --- | --- | --- |
-| `GET /events` | `cancelledDates: string[]` | the parsed data, plus `description` with the note removed |
-| Website (`expandRecurrences`) | **renders** the occurrence, flagged `isCancelled: true` | a visitor scanning the grid benefits from seeing that a meeting was called off |
-| `.ics` feed (`ics.ts`) | **omits** it via `EXDATE`, only when an RRULE is present | a subscriber's calendar should stay clean -- a called-off meeting just disappears |
+| Consumer                      | Behaviour                                                | Why                                                                               |
+| ----------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `GET /events`                 | `cancelledDates: string[]`                               | the parsed data, plus `description` with the note removed                         |
+| Website (`expandRecurrences`) | **renders** the occurrence, flagged `isCancelled: true`  | a visitor scanning the grid benefits from seeing that a meeting was called off    |
+| `.ics` feed (`ics.ts`)        | **omits** it via `EXDATE`, only when an RRULE is present | a subscriber's calendar should stay clean -- a called-off meeting just disappears |
 
 WARNING: Because the website and the feed differ, `isCancelled` and "is this in the
 feed" are NOT the same question. `ExpandedOccurrence.isCancelled` always exists
@@ -505,7 +506,7 @@ stops generating occurrences. Two client-side details do matter:
   (`.event-modal__recurrence`). Rendered as two children of
   `.event-modal__meta-row` they were blockified by its `display: flex` and each
   picked up the row's `0.5rem` gap, which landed on top of the leading space in
-  `" until ..."` -- the row read "Every week on Wednesday  until December 9,
+  `" until ..."` -- the row read "Every week on Wednesday until December 9,
   2026" with an odd double gap. `display: inline` on the inner span cannot fix
   that, because a flex child is always blockified; the wrapper is the fix, and
   `EventModal.test.tsx` asserts the nesting (not `textContent`, which cannot see
@@ -552,6 +553,7 @@ be described as "Every year" instead of admitting the rule is unreadable.
 For a new page, register the route in `src/App.tsx` and `scripts/spa-fallback.mjs`
 (see `deploy.instructions.md`). The `/calendar` route specifically is registered in
 four places, all of which MUST stay in sync:
+
 1. `src/App.tsx` -- `<Route path="/calendar" element={<Calendar />} />`.
 2. `src/lib/seoRoutes.json` -- its title/description/canonical/sitemap entry
    (`scripts/spa-fallback.mjs` derives its route list from this JSON, so the SPA

@@ -12,7 +12,7 @@ import { Link } from "react-router-dom";
  */
 export function GamePageShell({ children }: { children: ReactNode }): ReactElement {
     return (
-        <section className="section game-page mx-auto grid max-w-275 gap-6 px-4 py-10">
+        <section className="section game-page mx-auto grid max-w-275 gap-3 px-2.5 py-4 sm:gap-6 sm:px-4 sm:py-10">
             <nav className="game-breadcrumb" aria-label="Game navigation">
                 <Link to="/games" className="game-breadcrumb__link">
                     <ArrowLeft size={16} aria-hidden="true" />
