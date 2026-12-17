@@ -1333,13 +1333,14 @@ async function handleArchiveHealth(env: Env): Promise<Response> {
  * it is deliberately NOT verified against the cache. The cache may itself be
  * stale, so "the channel now matches KV" proves nothing; the target set is
  * computed independently from KV + Discord's live list + the audit log, and the
- * channel is compared against THAT. See the design doc.
+ * channel is compared against THAT. See `worker/README.md` "The archive channel".
  *
  * Idempotent and resumable: it posts only the ids missing from the channel, so a
  * run that dies halfway is repaired by running it again. It never deletes and
- * never truncates a record. The seeded flag is written ONLY when the read-back
- * matches exactly, which is what makes the channel safe to treat as authoritative
- * from then on.
+ * never truncates a record. The seeded flag is written ONLY when every target
+ * event is confirmed by a Discord-acknowledged write (a later read can only add
+ * ids, never subtract them), which is what makes the channel safe to treat as
+ * authoritative from then on.
  */
 async function handleArchiveSeed(env: Env, request: Request): Promise<Response> {
     const auth = await verifySession(env.SESSION_SECRET, bearerToken(request.headers.get("Authorization")));

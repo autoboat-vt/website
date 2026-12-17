@@ -1337,7 +1337,7 @@ budget.
 ### The archive channel adds ~192 writes/day
 
 `ARCHIVE_CHANNEL_ID` makes the Discord channel the authoritative record and
-demotes `events:v2` to a cache. That adds NO writes to the read path -- the
+demotes `events:v2` to a cache. That adds NO KV writes to the read path -- the
 channel is still read only on a miss, and the cache write count is unchanged.
 
 It does add two scheduled writes, both on the 15-minute cron rather than on a
