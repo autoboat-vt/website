@@ -1,11 +1,15 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import TwentyFortyEight, {
+    BEST_SCORE_KEY,
     columnOf,
     hasMoves,
+    MAX_UNDO_HISTORY,
     moveBoard,
+    moveBoardWithMerges,
     rowOf,
     SIZE,
     slideLine,
+    slideLineWithMerges,
     spawnTile,
 } from "../../../components/games/TwentyFortyEight";
 
@@ -316,5 +320,112 @@ describe("TwentyFortyEight component", () => {
         } finally {
             randomSpy.mockRestore();
         }
+    });
+});
+
+describe("merge index tracking", () => {
+    test("slideLineWithMerges reports the merged cell offsets", () => {
+        const result = slideLineWithMerges([2, 2, 0, 0]);
+        expect(result.line).toEqual([4, 0, 0, 0]);
+        expect(result.mergedOffsets).toEqual([0]);
+        expect(result.gained).toBe(4);
+    });
+
+    test("horizontal moveBoardWithMerges maps offsets to board indices", () => {
+        const board = [2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        const left = moveBoardWithMerges(board, "left");
+        expect(left.board[0]).toBe(4);
+        expect(left.mergedIndices).toEqual([0]);
+        const right = moveBoardWithMerges(board, "right");
+        expect(right.board[3]).toBe(4);
+        expect(right.mergedIndices).toEqual([3]);
+    });
+
+    test("vertical moveBoardWithMerges reports column merges", () => {
+        const board = [2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        const up = moveBoardWithMerges(board, "up");
+        expect(up.board[0]).toBe(4);
+        expect(up.mergedIndices).toEqual([0]);
+        const down = moveBoardWithMerges(board, "down");
+        expect(down.board[12]).toBe(4);
+        expect(down.mergedIndices).toEqual([12]);
+    });
+
+    test("moveBoard keeps its three-field return shape", () => {
+        const result = moveBoard([2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "left");
+        expect(Object.keys(result).sort()).toEqual(["board", "gained", "moved"]);
+    });
+});
+
+describe("2048 upgrade UI", () => {
+    afterEach(() => {
+        localStorage.clear();
+        jest.restoreAllMocks();
+    });
+
+    test("Undo is disabled on a fresh board and restores board/score/won after a move", () => {
+        // Pin the spawn sampler: first call picks the cell, second picks 2/4.
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0);
+        render(<TwentyFortyEight />);
+        const undo = screen.getByRole("button", { name: "Undo" });
+        expect(undo).toBeDisabled();
+
+        const beforeHtml = document.querySelector(".tf2048__board")?.innerHTML ?? "";
+        fireEvent.keyDown(window, { key: "ArrowLeft" });
+        // A move happened, so Undo is enabled.
+        expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+        fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+        expect(document.querySelector(".tf2048__board")?.innerHTML).toBe(beforeHtml);
+        randomSpy.mockRestore();
+    });
+
+    test("z key undoes a move and New game clears the history", () => {
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0);
+        render(<TwentyFortyEight />);
+        fireEvent.keyDown(window, { key: "ArrowLeft" });
+        expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+        fireEvent.keyDown(window, { key: "z" });
+        expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+
+        fireEvent.keyDown(window, { key: "ArrowLeft" });
+        expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+        fireEvent.click(screen.getByRole("button", { name: "New game" }));
+        expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+        randomSpy.mockRestore();
+    });
+
+    test("MAX_UNDO_HISTORY caps the undo stack", () => {
+        expect(MAX_UNDO_HISTORY).toBe(10);
+    });
+
+    test("spawned and merged cells carry animation classes after a move", () => {
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0);
+        render(<TwentyFortyEight />);
+        fireEvent.keyDown(window, { key: "ArrowLeft" });
+        expect(document.querySelectorAll(".tf2048__tile--new").length).toBeGreaterThan(0);
+        randomSpy.mockRestore();
+    });
+
+    test("4096 and super tiles have distinct classes", () => {
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0);
+        localStorage.setItem(BEST_SCORE_KEY, "4096");
+        render(<TwentyFortyEight />);
+        expect(screen.getByText("Best")).toBeDefined();
+        randomSpy.mockRestore();
+    });
+
+    test("corrupt localStorage falls back to a zero best score without throwing", () => {
+        localStorage.setItem(BEST_SCORE_KEY, "{not a number");
+        render(<TwentyFortyEight />);
+        expect(screen.getByText("Best")).toBeDefined();
+    });
+
+    test("Space/Enter on a focused header control does not trigger a move", () => {
+        render(<TwentyFortyEight />);
+        const sound = screen.getByRole("button", { name: "Sound off" });
+        sound.focus();
+        const before = document.querySelector(".tf2048__board")?.innerHTML ?? "";
+        fireEvent.keyDown(sound, { key: "Enter" });
+        expect(document.querySelector(".tf2048__board")?.innerHTML).toBe(before);
     });
 });

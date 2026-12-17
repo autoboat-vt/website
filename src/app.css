@@ -3984,6 +3984,66 @@
         box-shadow: 0 0 0.5rem rgb(134 31 65 / 0.6);
     }
 
+    /* Beyond the goal tile: 4096 keeps the maroon family with a brighter glow,
+       and any higher value (8192, ...) goes near-black with a gold border so
+       very high tiles stand out from the 2048 tile. */
+    .tf2048__tile--4096 {
+        background-color: var(--vt-maroon);
+        color: #fff;
+        box-shadow:
+            0 0 0 2px var(--vt-yellow) inset,
+            0 0 0.75rem rgb(247 234 72 / 0.55);
+    }
+
+    .tf2048__tile--super {
+        background-color: #1f1e1d;
+        color: var(--vt-yellow);
+        box-shadow:
+            0 0 0 2px var(--vt-yellow) inset,
+            0 0 0.75rem rgb(247 234 72 / 0.65);
+    }
+
+    /* Larger numbers need a smaller font so four digits fit inside the tile. */
+    .tf2048__tile--1024,
+    .tf2048__tile--2048,
+    .tf2048__tile--4096,
+    .tf2048__tile--super {
+        font-size: calc(var(--tf-tile) * 0.28);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        @keyframes tf-spawn {
+            0% {
+                transform: scale(0.6);
+                opacity: 0.4;
+            }
+            100% {
+                transform: scale(1);
+                opacity: 1;
+            }
+        }
+
+        @keyframes tf-merge {
+            0% {
+                transform: scale(1);
+            }
+            50% {
+                transform: scale(1.12);
+            }
+            100% {
+                transform: scale(1);
+            }
+        }
+
+        .tf2048__tile--new {
+            animation: tf-spawn 160ms ease-out;
+        }
+
+        .tf2048__tile--merged {
+            animation: tf-merge 200ms ease-out;
+        }
+    }
+
     .tf2048__overlay {
         position: absolute;
         inset: 0;

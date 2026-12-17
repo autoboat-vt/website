@@ -1,4 +1,7 @@
 import { type TouchEvent, useCallback, useEffect, useRef, useState } from "react";
+import { GameSoundToggle, useGameSound } from "./GameSoundToggle";
+import { playGameSound } from "./gameSound";
+import { loadBest2048Score, saveBest2048Score, TWENTY_FORTY_EIGHT_BEST_KEY } from "./gameStorage";
 
 /**
  * 2048, the sliding-tile number puzzle.
@@ -22,9 +25,15 @@ export type Direction = "left" | "right" | "up" | "down";
  * Returns the new line plus whether anything changed. The line must be exactly
  * SIZE cells; trailing cells after a merge are zero-filled.
  */
-export function slideLine(line: readonly number[]): { line: number[]; moved: boolean; gained: number } {
+export function slideLineWithMerges(line: readonly number[]): {
+    line: number[];
+    moved: boolean;
+    gained: number;
+    mergedOffsets: number[];
+} {
     const values = line.filter((v) => v !== 0);
     const out: number[] = [];
+    const mergedOffsets: number[] = [];
     let gained = 0;
     let i = 0;
     while (i < values.length) {
@@ -32,6 +41,7 @@ export function slideLine(line: readonly number[]): { line: number[]; moved: boo
         const b = values[i + 1] ?? 0;
         if (a === b) {
             const merged = a + b;
+            mergedOffsets.push(out.length);
             out.push(merged);
             gained += merged;
             i += 2;
@@ -42,6 +52,11 @@ export function slideLine(line: readonly number[]): { line: number[]; moved: boo
     }
     while (out.length < SIZE) out.push(0);
     const moved = out.some((v, idx) => v !== (line[idx] ?? 0));
+    return { line: out, moved, gained, mergedOffsets };
+}
+
+export function slideLine(line: readonly number[]): { line: number[]; moved: boolean; gained: number } {
+    const { line: out, moved, gained } = slideLineWithMerges(line);
     return { line: out, moved, gained };
 }
 
@@ -79,18 +94,24 @@ function withColumn(board: readonly number[], c: number, col: readonly number[])
  * Slides the whole board in a direction. Returns the new board, whether any
  * tile moved, and the points gained from merges.
  */
-export function moveBoard(
+export function moveBoardWithMerges(
     board: readonly number[],
     direction: Direction,
-): { board: number[]; moved: boolean; gained: number } {
+): { board: number[]; moved: boolean; gained: number; mergedIndices: number[] } {
     let next = [...board];
     let moved = false;
     let gained = 0;
+    const mergedIndices: number[] = [];
     for (let i = 0; i < SIZE; i++) {
         if (direction === "left" || direction === "right") {
             const row = rowOf(board, i);
             const source = direction === "right" ? [...row].reverse() : row;
-            const result = slideLine(source);
+            const result = slideLineWithMerges(source);
+            const offset = direction === "right" ? SIZE - 1 : 0;
+            const stride = direction === "right" ? -1 : 1;
+            for (const mergedOffset of result.mergedOffsets) {
+                mergedIndices.push(i * SIZE + offset + stride * mergedOffset);
+            }
             const final = direction === "right" ? [...result.line].reverse() : result.line;
             if (result.moved) {
                 moved = true;
@@ -100,7 +121,12 @@ export function moveBoard(
         } else {
             const col = columnOf(board, i);
             const source = direction === "down" ? [...col].reverse() : col;
-            const result = slideLine(source);
+            const result = slideLineWithMerges(source);
+            const offset = direction === "down" ? SIZE - 1 : 0;
+            const stride = direction === "down" ? -1 : 1;
+            for (const mergedOffset of result.mergedOffsets) {
+                mergedIndices.push((offset + stride * mergedOffset) * SIZE + i);
+            }
             const final = direction === "down" ? [...result.line].reverse() : result.line;
             if (result.moved) {
                 moved = true;
@@ -109,6 +135,14 @@ export function moveBoard(
             }
         }
     }
+    return { board: next, moved, gained, mergedIndices };
+}
+
+export function moveBoard(
+    board: readonly number[],
+    direction: Direction,
+): { board: number[]; moved: boolean; gained: number } {
+    const { board: next, moved, gained } = moveBoardWithMerges(board, direction);
     return { board: next, moved, gained };
 }
 
@@ -159,23 +193,28 @@ function freshBoard(): number[] {
     return board;
 }
 
-export const BEST_SCORE_KEY = "autoboat-2048-best";
+export const BEST_SCORE_KEY = TWENTY_FORTY_EIGHT_BEST_KEY;
+
+/** How many completed moves stay on the Undo stack. */
+export const MAX_UNDO_HISTORY = 10;
+
+interface UndoEntry {
+    board: number[];
+    score: number;
+    won: boolean;
+}
 
 export default function TwentyFortyEight() {
     const [board, setBoard] = useState<number[]>(freshBoard);
     const [score, setScore] = useState(0);
-    const [best, setBest] = useState(() => {
-        try {
-            const stored = window.localStorage.getItem(BEST_SCORE_KEY);
-            const parsed = stored === null ? 0 : Number.parseInt(stored, 10);
-            return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-        } catch {
-            return 0;
-        }
-    });
+    const [best, setBest] = useState<number>(() => loadBest2048Score());
     const [won, setWon] = useState(false);
     const [keptPlaying, setKeptPlaying] = useState(false);
     const [message, setMessage] = useState("");
+    const [history, setHistory] = useState<UndoEntry[]>([]);
+    const [newIndex, setNewIndex] = useState<number | null>(null);
+    const [mergedIndices, setMergedIndices] = useState<number[]>([]);
+    const [soundEnabled, toggleSound] = useGameSound();
     const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
     const stuck = !hasMoves(board);
@@ -188,33 +227,57 @@ export default function TwentyFortyEight() {
         setWon(false);
         setKeptPlaying(false);
         setMessage("");
+        setHistory([]);
+        setNewIndex(null);
+        setMergedIndices([]);
     }, []);
 
     const move = useCallback(
         (direction: Direction) => {
             if (showOverlay) return;
-            const { board: next, moved, gained } = moveBoard(board, direction);
+            const { board: next, moved, gained, mergedIndices: merged } = moveBoardWithMerges(board, direction);
             if (!moved) return;
-            const spawned = spawnTile(next).board;
-            setBoard(spawned);
-            if (gained > 0) setScore((s) => s + gained);
+            const spawned = spawnTile(next);
+            const prevEntry: UndoEntry = { board: [...board], score, won };
+            setHistory((prev) => [...prev, prevEntry].slice(-MAX_UNDO_HISTORY));
+            setBoard(spawned.board);
+            setNewIndex(spawned.index >= 0 ? spawned.index : null);
+            setMergedIndices(merged);
+            if (gained > 0) {
+                setScore((s) => s + gained);
+                playGameSound("merge", soundEnabled);
+            } else {
+                playGameSound("tap", soundEnabled);
+            }
             if (!won && next.includes(WINNING_TILE)) {
                 setWon(true);
                 setMessage("2048! You can keep playing or start over.");
+                playGameSound("win", soundEnabled);
             }
         },
-        [board, won, showOverlay],
+        [board, score, won, showOverlay, soundEnabled],
     );
+
+    const undo = useCallback(() => {
+        setHistory((prev) => {
+            if (prev.length === 0) return prev;
+            const last = prev[prev.length - 1];
+            if (!last) return prev;
+            setBoard(last.board);
+            setScore(last.score);
+            setWon(last.won);
+            setNewIndex(null);
+            setMergedIndices([]);
+            setMessage("");
+            return prev.slice(0, -1);
+        });
+    }, []);
 
     // Persist the best score whenever it rises.
     useEffect(() => {
         if (score > best) {
             setBest(score);
-            try {
-                window.localStorage.setItem(BEST_SCORE_KEY, String(score));
-            } catch {
-                // Ignore storage errors (private mode, blocked storage, quota exceeded).
-            }
+            saveBest2048Score(score);
         }
     }, [score, best]);
 
@@ -231,9 +294,23 @@ export default function TwentyFortyEight() {
             s: "down",
         };
         const onKeyDown = (event: KeyboardEvent) => {
-            if (showOverlay) return;
             if (event.ctrlKey || event.metaKey || event.altKey) return;
+            const target = event.target;
+            if (
+                (event.key === " " || event.key === "Enter") &&
+                target instanceof Element &&
+                target.closest("button, a, input, select, textarea")
+            ) {
+                return;
+            }
+            if (target instanceof Element && target.closest("input, select, textarea")) return;
             const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+            if (key === "z") {
+                event.preventDefault();
+                undo();
+                return;
+            }
+            if (showOverlay) return;
             const direction = map[key];
             if (!direction) return;
             event.preventDefault();
@@ -241,7 +318,7 @@ export default function TwentyFortyEight() {
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [move, showOverlay]);
+    }, [move, undo, showOverlay]);
 
     const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
         if (event.touches.length !== 1) {
@@ -275,7 +352,8 @@ export default function TwentyFortyEight() {
         <div className="tf2048">
             <h2 className="m-0 mb-2 font-heading text-[clamp(22px,3vw,36px)] font-extrabold">2048</h2>
             <p className="m-0 mb-4 text-sm text-hovercolor">
-                Slide tiles with the arrow keys (or WASD). Equal tiles merge; reach 2048 to win.
+                Slide tiles with the arrow keys (or WASD). Equal tiles merge; reach 2048 to win. Press Z or Undo to step
+                back.
             </p>
             <div className="tf2048__header">
                 <div className="tf2048__score-box">
@@ -286,9 +364,13 @@ export default function TwentyFortyEight() {
                     <span className="tf2048__score-label">Best</span>
                     <span className="tf2048__score-value">{best}</span>
                 </div>
+                <button type="button" className="btn btn--sm" onClick={undo} disabled={history.length === 0}>
+                    Undo
+                </button>
                 <button type="button" className="btn btn--sm" onClick={restart}>
                     New game
                 </button>
+                <GameSoundToggle enabled={soundEnabled} onToggle={toggleSound} />
             </div>
             <div
                 className="tf2048__board touch-none"
@@ -298,11 +380,19 @@ export default function TwentyFortyEight() {
                     touchStartRef.current = null;
                 }}
             >
-                {board.map((value, i) => (
-                    <span key={i} className={`tf2048__tile${value ? ` tf2048__tile--${value}` : ""}`}>
-                        {value || ""}
-                    </span>
-                ))}
+                {board.map((value, i) => {
+                    const classes = ["tf2048__tile"];
+                    if (value) {
+                        classes.push(value > 4096 ? "tf2048__tile--super" : `tf2048__tile--${value}`);
+                    }
+                    if (i === newIndex && value) classes.push("tf2048__tile--new");
+                    if (mergedIndices.includes(i)) classes.push("tf2048__tile--merged");
+                    return (
+                        <span key={i} className={classes.join(" ")}>
+                            {value || ""}
+                        </span>
+                    );
+                })}
                 {showOverlay && (
                     <div className="tf2048__overlay">
                         <p className="tf2048__overlay-text" role="status" aria-live="polite">
