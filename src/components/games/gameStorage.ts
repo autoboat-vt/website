@@ -75,12 +75,7 @@ function isBestTime(value: unknown): value is number | null {
 }
 
 function isMinesweeperBest(value: unknown): value is MinesweeperBest {
-    return (
-        isRecord(value) &&
-        isBestTime(value.beginner) &&
-        isBestTime(value.intermediate) &&
-        isBestTime(value.expert)
-    );
+    return isRecord(value) && isBestTime(value.beginner) && isBestTime(value.intermediate) && isBestTime(value.expert);
 }
 
 /** Reads and validates a JSON value from localStorage, falling back on any failure. */

@@ -1,10 +1,15 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { WORD_GUESS_STATS_KEY } from "../../../components/games/gameStorage";
 import WordGuess, {
+    dailyAnswerForDate,
     evaluateGuess,
+    formatShareSummary,
     type GradedGuess,
     keyboardStates,
+    localDateKey,
     MAX_GUESSES,
     randomAnswer,
+    recordWordGuessResult,
     WORD_LENGTH,
 } from "../../../components/games/WordGuess";
 import { WORDS } from "../../../components/games/wordList";
@@ -199,5 +204,159 @@ describe("WordGuess component", () => {
         } finally {
             randomSpy.mockRestore();
         }
+    });
+});
+
+describe("dailyAnswerForDate and localDateKey", () => {
+    test("localDateKey formats a local YYYY-MM-DD string", () => {
+        expect(localDateKey(new Date(2026, 11, 17))).toBe("2026-12-17");
+    });
+
+    test("dailyAnswerForDate is deterministic and stays in the word list", () => {
+        const a = dailyAnswerForDate(new Date(2026, 11, 17));
+        const b = dailyAnswerForDate(new Date(2026, 11, 17));
+        expect(a).toBe(b);
+        expect(WORDS).toContain(a);
+        // A neighboring day should generally differ, but even if it collides
+        // the contract is only that both are valid words.
+        expect(WORDS).toContain(dailyAnswerForDate(new Date(2026, 11, 18)));
+    });
+});
+
+describe("formatShareSummary", () => {
+    test("renders a plain ASCII header and G/Y/. rows", () => {
+        const guesses: GradedGuess[] = [
+            { letters: ["A", "B", "C", "D", "E"], states: ["correct", "present", "absent", "absent", "absent"] },
+            { letters: ["F", "G", "H", "I", "J"], states: ["absent", "absent", "absent", "absent", "absent"] },
+        ];
+        const summary = formatShareSummary(guesses, false, "daily", "2026-12-17");
+        const lines = summary.split("\n");
+        expect(lines[0]).toContain("Word Guess");
+        expect(lines[0]).toContain("2026-12-17");
+        expect(lines[1]).toBe("GY...");
+        expect(lines[2]).toBe(".....");
+        expect([...summary].every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
+    });
+
+    test("uses a practice label when mode is practice", () => {
+        const summary = formatShareSummary([], false, "practice");
+        expect(summary).not.toContain("2026-");
+        expect(summary).toContain("Practice");
+    });
+});
+
+describe("recordWordGuessResult", () => {
+    const emptyStats = () => ({
+        played: 0,
+        won: 0,
+        streak: 0,
+        maxStreak: 0,
+        distribution: [0, 0, 0, 0, 0, 0],
+        lastDailyDate: null,
+    });
+
+    test("updates played, won, streak, maxStreak, and distribution", () => {
+        const first = recordWordGuessResult(emptyStats(), true, 3, null);
+        expect(first).toEqual({
+            played: 1,
+            won: 1,
+            streak: 1,
+            maxStreak: 1,
+            distribution: [0, 0, 1, 0, 0, 0],
+            lastDailyDate: null,
+        });
+        const second = recordWordGuessResult(first, true, 4, null);
+        expect(second.streak).toBe(2);
+        expect(second.maxStreak).toBe(2);
+        expect(second.distribution[3]).toBe(1);
+    });
+
+    test("a loss resets the streak and leaves the distribution alone", () => {
+        const prior = { ...emptyStats(), played: 4, won: 3, streak: 3, maxStreak: 3, distribution: [0, 1, 1, 1, 0, 0] };
+        const after = recordWordGuessResult(prior, false, 6, null);
+        expect(after.played).toBe(5);
+        expect(after.won).toBe(3);
+        expect(after.streak).toBe(0);
+        expect(after.maxStreak).toBe(3);
+        expect(after.distribution).toEqual(prior.distribution);
+    });
+
+    test("records lastDailyDate and does not double-count the same daily date", () => {
+        const first = recordWordGuessResult(emptyStats(), true, 2, "2026-12-17");
+        expect(first.lastDailyDate).toBe("2026-12-17");
+        expect(first.played).toBe(1);
+        const repeat = recordWordGuessResult(first, true, 5, "2026-12-17");
+        expect(repeat).toEqual(first);
+        const nextDay = recordWordGuessResult(first, true, 3, "2026-12-18");
+        expect(nextDay.played).toBe(2);
+        expect(nextDay.lastDailyDate).toBe("2026-12-18");
+    });
+});
+
+describe("WordGuess upgrade UI", () => {
+    afterEach(() => {
+        localStorage.clear();
+        jest.restoreAllMocks();
+    });
+
+    test("renders toolbar controls, stats, and defaults to practice mode", () => {
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0);
+        render(<WordGuess />);
+        expect(screen.getByRole("button", { name: /Daily word/ })).toBeDefined();
+        expect(screen.getByRole("button", { name: /New word/ })).toBeDefined();
+        expect(screen.getByRole("button", { name: "Sound off" })).toBeDefined();
+        expect(screen.getByText("Played")).toBeDefined();
+        expect(screen.getByText("Streak")).toBeDefined();
+        randomSpy.mockRestore();
+    });
+
+    test("keyboard row 3 carries Z-M with Enter and Backspace in the same row", () => {
+        render(<WordGuess />);
+        const row = screen.getByRole("button", { name: "Type Z" }).parentElement as HTMLElement;
+        expect(row.textContent).toContain("Z");
+        expect(row.textContent).toContain("M");
+        expect(row.textContent).toContain("Enter");
+        expect(row.textContent).toContain("Backspace");
+    });
+
+    test("winning persists stats and reveals Copy result alongside Play again", () => {
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0); // WORDS[0] === "ABACK"
+        try {
+            render(<WordGuess />);
+            for (const ch of "ABACK") fireEvent.keyDown(window, { key: ch });
+            fireEvent.keyDown(window, { key: "Enter" });
+            expect(screen.getByRole("button", { name: "Play again" })).toBeDefined();
+            expect(screen.getByRole("button", { name: "Copy result" })).toBeDefined();
+            const stored = JSON.parse(localStorage.getItem(WORD_GUESS_STATS_KEY) ?? "{}");
+            expect(stored.played).toBe(1);
+            expect(stored.won).toBe(1);
+            expect(stored.distribution[0]).toBe(1);
+        } finally {
+            randomSpy.mockRestore();
+        }
+    });
+
+    test("Space or Enter on a focused toolbar button does not submit or change the draft", () => {
+        render(<WordGuess />);
+        fireEvent.keyDown(window, { key: "A" });
+        fireEvent.keyDown(window, { key: "B" });
+        const daily = screen.getByRole("button", { name: /Daily word/ });
+        daily.focus();
+        fireEvent.keyDown(daily, { key: "Enter" });
+        fireEvent.keyDown(daily, { key: " " });
+        // Enter on the focused Daily button must not submit the partial draft.
+        expect(screen.getByRole("status")).toHaveTextContent("");
+        const tiles = screen.getAllByRole("img");
+        expect(tiles[0]).toHaveAttribute("aria-label", "A, entered");
+        expect(tiles[1]).toHaveAttribute("aria-label", "B, entered");
+    });
+
+    test("Daily word switches to a deterministic daily puzzle; New word returns to practice", () => {
+        render(<WordGuess />);
+        const daily = screen.getByRole("button", { name: /Daily word/ });
+        fireEvent.click(daily);
+        expect(daily).toHaveAttribute("aria-pressed", "true");
+        fireEvent.click(screen.getByRole("button", { name: /New word/ }));
+        expect(screen.getByRole("button", { name: /Daily word/ })).toHaveAttribute("aria-pressed", "false");
     });
 });
