@@ -346,11 +346,9 @@ export default function Calendar({ variant = "public" }: CalendarProps) {
      * shown month) so the agenda never shows a day the grid no longer displays.
      */
     const navigateMonth = (offset: number) => {
-        setMonthAnchor((m) => {
-            const next = new Date(m.getFullYear(), m.getMonth() + offset, 1);
-            setSelectedDay(startOfDay(next));
-            return next;
-        });
+        const next = new Date(monthAnchor.getFullYear(), monthAnchor.getMonth() + offset, 1);
+        setMonthAnchor(next);
+        setSelectedDay(startOfDay(next));
     };
     const goToToday = () => {
         const now = new Date();
@@ -386,6 +384,9 @@ export default function Calendar({ variant = "public" }: CalendarProps) {
                         <AlertCircle size={18} aria-hidden="true" />
                         {error}
                     </p>
+                    <button type="button" className="btn btn--sm mt-3" onClick={() => void poll()}>
+                        Try again
+                    </button>
                 </Card>
             )}
 

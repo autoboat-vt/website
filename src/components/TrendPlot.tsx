@@ -54,9 +54,9 @@ export default function TrendPlot({
             .map((s) => ({ t: s.t, v: convert(s[field] as number) }));
     }, [samples, field, convert]);
 
-    const { polyline, areaPath, yMin, yMax, lastVal } = useMemo(() => {
+    const { polyline, areaPath, yMin, yMax, lastVal, lastX } = useMemo(() => {
         if (points.length === 0) {
-            return { polyline: "", areaPath: "", yMin: 0, yMax: 0, lastVal: null };
+            return { polyline: "", areaPath: "", yMin: 0, yMax: 0, lastVal: null, lastX: null };
         }
         const vals = points.map((p) => p.v);
         let min = Math.min(...vals);
@@ -87,7 +87,7 @@ export default function TrendPlot({
         const last = coords[coords.length - 1];
         const lastPoint = points[points.length - 1];
         if (!first || !last || !lastPoint) {
-            return { polyline: "", areaPath: "", yMin: 0, yMax: 0, lastVal: null };
+            return { polyline: "", areaPath: "", yMin: 0, yMax: 0, lastVal: null, lastX: null };
         }
 
         const poly = coords.map((c) => `${c.x.toFixed(2)},${c.y.toFixed(2)}`).join(" ");
@@ -102,6 +102,7 @@ export default function TrendPlot({
             yMin: min,
             yMax: max,
             lastVal: lastPoint.v,
+            lastX: last.x,
         };
     }, [points]);
 
@@ -167,9 +168,9 @@ export default function TrendPlot({
                         <path d={areaPath} fill={color} fillOpacity={0.1} stroke="none" />
                         <polyline points={polyline} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" />
                         {/* Dot at the latest point */}
-                        {points.length > 0 && lastVal !== null && (
+                        {points.length > 0 && lastVal !== null && lastX !== null && (
                             <circle
-                                cx={PAD.left + PLOT_W}
+                                cx={lastX}
                                 cy={PAD.top + PLOT_H - ((lastVal - yMin) / (yMax - yMin)) * PLOT_H}
                                 r={3}
                                 fill={color}

@@ -211,10 +211,10 @@ export function positionFromStatus(status: BoatStatus | null): { lat: number; ln
     if (!status) return null;
     const { latitude, longitude } = status;
     if (isValidCoord(latitude) && isValidCoord(longitude)) {
-        // Reject the obvious sentinel (0,0) which means "no GPS fix" on most
-        // GPS modules. The boat will still send it as a float; we treat it
-        // as "no position" so the marker doesn't snap to the Gulf of Guinea.
-        if (latitude === 0 && longitude === 0) return null;
+        // Reject (0,0) and near-zero GPS noise (< 0.001 deg on both axes)
+        // which mean "no GPS fix" on most GPS modules, so the marker does
+        // not snap to empty ocean in the Gulf of Guinea.
+        if (Math.abs(latitude) < 0.001 && Math.abs(longitude) < 0.001) return null;
         return { lat: latitude, lng: longitude };
     }
     return null;

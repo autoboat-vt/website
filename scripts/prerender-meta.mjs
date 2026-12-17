@@ -63,19 +63,22 @@ function setMeta(html, attr, key, value) {
     }
     return html.replace(tagRe, (tag) =>
         /\scontent="/.test(tag)
-            ? tag.replace(/\scontent="[^"]*"/, ` content="${content}"`)
-            : tag.replace(/>$/, ` content="${content}">`),
+            ? tag.replace(/\scontent="[^"]*"/, () => ` content="${content}"`)
+            : tag.replace(/>$/, () => ` content="${content}">`),
     );
 }
 
 /** Rewrite the `<link rel="canonical">` href, inserting the tag if absent. */
 function setCanonical(html, href) {
+    const value = escapeHtml(href);
     const tagRe = /<link[^>]*\srel="canonical"[^>]*>/i;
     if (!tagRe.test(html)) {
-        return insertBeforeHeadEnd(html, `<link rel="canonical" href="${href}">`);
+        return insertBeforeHeadEnd(html, `<link rel="canonical" href="${value}">`);
     }
     return html.replace(tagRe, (tag) =>
-        /\shref="/.test(tag) ? tag.replace(/\shref="[^"]*"/, ` href="${href}"`) : tag.replace(/>$/, ` href="${href}">`),
+        /\shref="/.test(tag)
+            ? tag.replace(/\shref="[^"]*"/, () => ` href="${value}"`)
+            : tag.replace(/>$/, () => ` href="${value}">`),
     );
 }
 
@@ -83,7 +86,7 @@ function setCanonical(html, href) {
 function setTitle(html, title) {
     const value = escapeHtml(title);
     if (/<title>.*?<\/title>/s.test(html)) {
-        return html.replace(/<title>.*?<\/title>/s, `<title>${value}</title>`);
+        return html.replace(/<title>.*?<\/title>/s, () => `<title>${value}</title>`);
     }
     return insertBeforeHeadEnd(html, `<title>${value}</title>`);
 }
@@ -91,9 +94,9 @@ function setTitle(html, title) {
 /** Insert a tag as the last element of <head>. */
 function insertBeforeHeadEnd(html, tag) {
     if (!/<!--\s*seo-meta\s*-->/.test(html)) {
-        html = html.replace(/<\/head>/i, `    <!-- seo-meta -->\n</head>`);
+        html = html.replace(/<\/head>/i, () => "    <!-- seo-meta -->\n</head>");
     }
-    return html.replace(/<!--\s*seo-meta\s*-->/i, `<!-- seo-meta -->\n        ${tag}`);
+    return html.replace(/<!--\s*seo-meta\s*-->/i, () => `<!-- seo-meta -->\n        ${tag}`);
 }
 
 /**

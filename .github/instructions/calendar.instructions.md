@@ -468,6 +468,56 @@ Both get the same treatment (to a reader they mean the same thing) but the modal
 distinguishes them (see "Event detail modal"). The mobile day-cell dots and the
 agenda rows reuse the same helper, so all three surfaces stay in sync.
 
+**The description is cleaned CLIENT-side too.** `fetchEvents` runs
+`stripStopOnNote(stripCancelledNote(...))` over every event's description before
+returning it, and only THEN extracts the `Location:` line. Both strippers are
+imported from `worker/src/` -- they are pure modules with no bindings, so the
+client takes one implementation rather than growing a second regex.
+
+WARNING: This is not redundancy with the Worker's own stripping. The site and the
+Worker deploy separately, and the site can land first; against the older Worker
+the raw `Stop-On: 2026-12-09` line reached the modal body verbatim. Cleaning here
+makes the page correct against either version, and it is a no-op once the Worker
+has already stripped. WARNING: the cleanup runs even when `location` is already
+present -- the earlier code only processed the description when `location` was
+null, which silently skipped it for every event whose location the Worker
+supplied.
+
+**Stop-On (series end).** The end bound is parsed in the Worker and baked into the
+RRULE as `UNTIL`, so `expandRecurrences` needs no special case -- the rule simply
+stops generating occurrences. Two client-side details do matter:
+
+- The end date is a SEPARATE field: `describeRecurrence` returns only the cadence
+  ("Every week on Wednesday") and always strips rrule's own "until ..." tail,
+  while `describeSeriesEnd` returns the last day ("December 9, 2026"). The modal
+  renders them together on the RECURRENCE row, so it reads "Every week on
+  Wednesday until December 9, 2026" -- and the date row stays a plain "when is
+  the next meeting".
+  WARNING: The split exists because the UNTIL instant is local midnight AFTER the
+  chosen day, so rrule's UTC rendering names the next day ("until December 10"
+  for a Dec 9 stop-on). Rewording that tail in place was fragile and put two
+  different end dates in the same modal; keeping the cadence clean and reading
+  `stopOn` for the date cannot disagree with itself. `describeSeriesEnd` falls
+  back to the rule's `UNTIL` when there is no note, so a hand-bounded series
+  still shows an end date. `formatCalendarDate` formats in UTC on purpose,
+  since the value is already a local calendar date.
+  WARNING: The cadence and the end date must share ONE element inside the row
+  (`.event-modal__recurrence`). Rendered as two children of
+  `.event-modal__meta-row` they were blockified by its `display: flex` and each
+  picked up the row's `0.5rem` gap, which landed on top of the leading space in
+  `" until ..."` -- the row read "Every week on Wednesday  until December 9,
+  2026" with an odd double gap. `display: inline` on the inner span cannot fix
+  that, because a flex child is always blockified; the wrapper is the fix, and
+  `EventModal.test.tsx` asserts the nesting (not `textContent`, which cannot see
+  a CSS gap).
+- `EventCreator` shows the **Stop on** `<input type="date">` only when the
+  repeat select is not "none". It sends `stopOn: "YYYY-MM-DD"`, never a
+  timestamp, and the field is cleared on a successful create along with the
+  other fields.
+
+See "Stop-On (in-description series end)" in `discord-events.instructions.md` for
+the convention and the inclusive-bound rule.
+
 **Whole-series cancellation** is clipped at `now` -- occurrences that already
 happened still render (the cancellation is worth seeing), later ones are never
 generated. Without this the series would project struck-through chips into every

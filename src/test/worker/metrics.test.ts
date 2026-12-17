@@ -13,6 +13,7 @@
  * the ones the live server actually produced.
  */
 
+import worker, { clearMetricsCache } from "../../../worker/src/index";
 import {
     buildMetricsPayload,
     collapseUnlabelled,
@@ -277,5 +278,134 @@ describe("unavailablePayload", () => {
         expect(payload.httpRequests).toEqual([]);
         expect(payload.dbQueries).toEqual([]);
         expect(payload.latency).toEqual({ meanSeconds: null, count: 0 });
+    });
+});
+
+describe("GET /telemetry/metrics route", () => {
+    const realFetch = global.fetch;
+    const PROD_ORIGIN = "https://autoboat.aoe.vt.edu";
+    let urlCounter = 0;
+
+    afterEach(() => {
+        global.fetch = realFetch;
+        jest.useRealTimers();
+        clearMetricsCache();
+    });
+
+    function makeEnv(store: Record<string, string> = {}, telemetryUrl?: string) {
+        const writes: Record<string, unknown> = {};
+        const promises: Promise<unknown>[] = [];
+        return {
+            writes,
+            promises,
+            env: {
+                DISCORD_BOT_TOKEN: "bot-token",
+                DISCORD_GUILD_ID: "1017960606403416085",
+                ALLOWED_ORIGIN: PROD_ORIGIN,
+                CACHE_TTL_SECONDS: "180",
+                TELEMETRY_URL: telemetryUrl ?? `https://telemetry-${++urlCounter}.example`,
+                EVENTS_KV: {
+                    async get(key: string) {
+                        return key in store ? store[key] : null;
+                    },
+                    async put(key: string, value: string) {
+                        writes[key] = JSON.parse(value);
+                        store[key] = value;
+                    },
+                },
+            },
+            ctx: {
+                waitUntil: (p: Promise<unknown>) => promises.push(p),
+                passThroughOnException: () => {},
+            },
+        };
+    }
+
+    it("fetches upstream exposition text, returns 200, and spends zero KV writes", async () => {
+        global.fetch = (async () => new Response(REAL_EXPOSITION, { status: 200 })) as unknown as typeof fetch;
+        const { env, ctx, writes, promises } = makeEnv();
+        const res = await worker.fetch(
+            new Request("https://worker.test/telemetry/metrics", { headers: { Origin: PROD_ORIGIN } }),
+            env as never,
+            ctx as never,
+        );
+        await Promise.all(promises);
+
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Cache-Control")).toBe("public, max-age=15");
+        expect(res.headers.get("Access-Control-Allow-Origin")).toBe(PROD_ORIGIN);
+        const body = (await res.json()) as { ok: boolean; gauges: Record<string, number> };
+        expect(body.ok).toBe(true);
+        expect(body.gauges.instances_total).toBe(1);
+        expect(writes).toEqual({});
+    });
+
+    it("serves a fresh isolate-cached payload within 15s without calling upstream or writing KV", async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date("2026-11-08T12:00:00.000Z"));
+        const fetchMock = jest.fn(async () => new Response(REAL_EXPOSITION, { status: 200 }));
+        global.fetch = fetchMock as unknown as typeof fetch;
+        const { env, ctx, writes, promises } = makeEnv();
+
+        const first = await worker.fetch(
+            new Request("https://worker.test/telemetry/metrics"),
+            env as never,
+            ctx as never,
+        );
+        await Promise.all(promises);
+        expect(first.status).toBe(200);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        jest.advanceTimersByTime(14_999);
+        const second = await worker.fetch(
+            new Request("https://worker.test/telemetry/metrics"),
+            env as never,
+            ctx as never,
+        );
+        expect(second.status).toBe(200);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(writes).toEqual({});
+        const body = (await second.json()) as { ok: boolean };
+        expect(body.ok).toBe(true);
+    });
+
+    it("refreshes from upstream once the 15s TTL expires", async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date("2026-11-08T12:00:00.000Z"));
+        const fetchMock = jest.fn(async () => new Response(REAL_EXPOSITION, { status: 200 }));
+        global.fetch = fetchMock as unknown as typeof fetch;
+        const { env, ctx, writes, promises } = makeEnv();
+
+        await worker.fetch(new Request("https://worker.test/telemetry/metrics"), env as never, ctx as never);
+        await Promise.all(promises);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        jest.advanceTimersByTime(15_000);
+        await worker.fetch(new Request("https://worker.test/telemetry/metrics"), env as never, ctx as never);
+        await Promise.all(promises);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(writes).toEqual({});
+    });
+
+    it("degrades to 200 ok:false with Cache-Control: no-store and retries upstream on next request", async () => {
+        const fetchMock = jest.fn(async () => new Response("down", { status: 503 }));
+        global.fetch = fetchMock as unknown as typeof fetch;
+        const { env, ctx, writes, promises } = makeEnv();
+        const res = await worker.fetch(
+            new Request("https://worker.test/telemetry/metrics"),
+            env as never,
+            ctx as never,
+        );
+        await Promise.all(promises);
+
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        const body = (await res.json()) as { ok: boolean };
+        expect(body.ok).toBe(false);
+        expect(writes).toEqual({});
+
+        // Failed responses must not be cached: next request retries upstream.
+        await worker.fetch(new Request("https://worker.test/telemetry/metrics"), env as never, ctx as never);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 });

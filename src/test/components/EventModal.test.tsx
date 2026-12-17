@@ -7,10 +7,10 @@
  * deliberate confirmation rather than a single stray click.
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import EventModal from "../../components/EventModal";
 import type { CalendarEvent, ExpandedOccurrence } from "../../lib/discord";
-import { MANAGE_URL } from "../../lib/eventManage";
+import { clearSession, MANAGE_URL } from "../../lib/eventManage";
 
 const SESSION_KEY = "autoboat.calendar.session";
 const MANAGE = MANAGE_URL;
@@ -130,6 +130,64 @@ describe("officer delete control", () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    it("finishes the recurrence row with the series end", () => {
+        const occurrence = makeOccurrence({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        render(<EventModal occurrence={occurrence} onClose={() => {}} />);
+
+        // "Every week on Sunday until December 9, 2026"
+        const repeatRow = screen.getByText(/every week on sunday/i).closest(".event-modal__meta-row");
+        expect(repeatRow?.textContent).toMatch(/until December 9, 2026/i);
+        // The officer's date, never rrule's UTC rendering of the UNTIL instant.
+        expect(screen.queryByText(/december 10/i)).not.toBeInTheDocument();
+    });
+
+    it("keeps the cadence and the series end in one flex item", () => {
+        const occurrence = makeOccurrence({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        render(<EventModal occurrence={occurrence} onClose={() => {}} />);
+
+        // The cadence and the end date must share ONE element. As siblings of
+        // the flex row they were blockified and each picked up the row's
+        // 0.5rem gap, so the rendered line read "Every week on Wednesday
+        //  until December 9, 2026" and the row looked oddly spaced. textContent
+        // cannot see a gap, so assert the nesting instead.
+        const repeatRow = screen.getByText(/every week on sunday/i).closest(".event-modal__meta-row");
+        const until = screen.getByText(/until December 9, 2026/i);
+        expect(until.parentElement).toBe(repeatRow?.querySelector(".event-modal__recurrence"));
+        expect(until.parentElement).not.toBe(repeatRow);
+    });
+
+    it("keeps the date row free of the end date", () => {
+        const occurrence = makeOccurrence({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        render(<EventModal occurrence={occurrence} onClose={() => {}} />);
+
+        // The first line answers "when is the next meeting", not "how long does
+        // the series run"; mixing the two made both harder to scan.
+        const timeRow = screen.getByText(/at \d{1,2}:\d{2} [AP]M/i).closest(".event-modal__meta-row");
+        expect(timeRow?.textContent).not.toMatch(/until/i);
+    });
+
+    it("shows no end date for an unbounded series", () => {
+        render(
+            <EventModal
+                occurrence={makeOccurrence({ isRecurring: true, recurrenceRule: "FREQ=WEEKLY;BYDAY=WE" })}
+                onClose={() => {}}
+            />,
+        );
+        expect(screen.queryByText(/until/i)).not.toBeInTheDocument();
+    });
+
     it("warns that a recurring event is deleted in full", () => {
         seedSession();
         render(
@@ -176,5 +234,23 @@ describe("officer delete control", () => {
         rerender(<EventModal occurrence={makeOccurrence({ id: "1340000000000000002" })} onClose={() => {}} />);
         expect(screen.queryByText(/cannot be undone/i)).not.toBeInTheDocument();
         expect(screen.getByRole("button", { name: /delete event/i })).toBeInTheDocument();
+    });
+
+    it("updates delete availability when the session changes", async () => {
+        render(<EventModal occurrence={makeOccurrence()} onClose={() => {}} />);
+        expect(screen.queryByRole("button", { name: /delete event/i })).not.toBeInTheDocument();
+
+        seedSession();
+        fireEvent(document, new CustomEvent("autoboat:session-change"));
+        await waitFor(() => {
+            expect(screen.getByRole("button", { name: /delete event/i })).toBeInTheDocument();
+        });
+
+        act(() => {
+            clearSession();
+        });
+        await waitFor(() => {
+            expect(screen.queryByRole("button", { name: /delete event/i })).not.toBeInTheDocument();
+        });
     });
 });

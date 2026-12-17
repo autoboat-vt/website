@@ -22,6 +22,8 @@
  */
 
 import { rrulestr } from "rrule";
+import { stripCancelledNote } from "../../worker/src/cancellations";
+import { stripStopOnNote } from "../../worker/src/stopOn";
 
 /**
  * Base URL of the Discord-events Worker. Override per-environment with
@@ -65,6 +67,16 @@ export interface CalendarEvent {
     /** RFC 5545 RRULE body (without the leading "RRULE:" prefix), or null. */
     recurrenceRule: string | null;
     /**
+     * The series' ORIGINAL start instant, which is the RRULE's `dtstart`.
+     *
+     * WARNING: NOT the same as `start`. Discord rolls a recurring event's
+     * `scheduled_start_time` forward to the next upcoming occurrence, so
+     * expanding from `start` generates only future meetings and every past one
+     * vanishes. The Worker sends the rule's own anchor here instead. Absent
+     * when it equals `start`.
+     */
+    seriesStart?: string;
+    /**
      * Discord voice/stage channel hosting the event, or null for a channel-less
      * event (`EXTERNAL` events are not hosted in a channel).
      *
@@ -89,6 +101,13 @@ export interface CalendarEvent {
      * array.
      */
     cancelledDates: string[];
+    /**
+     * Last day of the series (`YYYY-MM-DD`) from the description's `Stop-On:`
+     * convention, or null for a one-off or an unbounded series. The bound is
+     * already present in `recurrenceRule` as `UNTIL`; this field is for display
+     * and for prefilling an edit.
+     */
+    stopOn?: string | null;
 }
 
 /** A concrete instance of a CalendarEvent within a specific time window. */
@@ -236,13 +255,19 @@ function isCalendarEvent(value: unknown): value is CalendarEvent {
         typeof e.name === "string" &&
         typeof e.start === "string" &&
         (e.end === null || typeof e.end === "string") &&
+        (e.location === null || e.location === undefined || typeof e.location === "string") &&
+        (e.description === null || e.description === undefined || typeof e.description === "string") &&
+        (e.stopOn === undefined || e.stopOn === null || typeof e.stopOn === "string") &&
         typeof e.status === "string" &&
         typeof e.isRecurring === "boolean" &&
         (e.recurrenceRule === null || (typeof e.recurrenceRule === "string" && /^FREQ=/i.test(e.recurrenceRule))) &&
         // Tolerate an absent field (older Worker) but reject a wrong-typed
         // one, which would throw during expansion instead of degrading.
         (e.cancelledDates === undefined ||
-            (Array.isArray(e.cancelledDates) && e.cancelledDates.every((d) => typeof d === "string")))
+            (Array.isArray(e.cancelledDates) && e.cancelledDates.every((d) => typeof d === "string"))) &&
+        // Absent on an unadvanced series; a bad value would produce an
+        // invalid dtstart, so a wrong type is rejected rather than trusted.
+        (e.seriesStart === undefined || typeof e.seriesStart === "string")
     );
 }
 
@@ -340,9 +365,19 @@ export async function fetchEvents(signal?: AbortSignal, baseUrl: string = EVENTS
             raw.isRecurring === (raw.recurrenceRule !== null)
                 ? raw
                 : { ...raw, isRecurring: raw.recurrenceRule !== null };
-        if (ev.location != null) return ev;
-        const { location, description } = extractLocationFromDescription(ev.description);
-        return { ...ev, location, description };
+        // WARNING: The description is cleaned on EVERY event, not only when the
+        // location is missing. The Worker strips its own note lines before
+        // serving, but a site deploy can land ahead of a Worker deploy, and the
+        // older Worker sends the raw convention through -- which is how
+        // "Stop-On: ..." ended up rendered in the modal body. Doing it here
+        // makes the page correct against either Worker version, and is a no-op
+        // once the Worker has already stripped them.
+        const cleaned = extractLocationFromDescription(stripStopOnNote(stripCancelledNote(ev.description)));
+        return {
+            ...ev,
+            location: ev.location ?? cleaned.location,
+            description: cleaned.description,
+        };
     });
 }
 
@@ -463,9 +498,15 @@ export function expandRecurrences(
                 // derived from Discord's structured `recurrence_rule` object
                 // (see worker/src/recurrence.ts); rrulestr expects the full
                 // value, so prepend the property name.
-                const rule = rrulestr(`RRULE:${event.recurrenceRule}`, {
-                    dtstart: baseStart,
-                });
+                //
+                // WARNING: dtstart must be the SERIES start, not the event's
+                // start. Discord rolls `scheduled_start_time` forward to the
+                // next occurrence, so anchoring on it would generate only
+                // future meetings and silently erase the series' past from the
+                // grid. The Worker sends the rule's own anchor as `seriesStart`.
+                const seriesStart = event.seriesStart ? new Date(event.seriesStart) : null;
+                const dtstart = seriesStart !== null && !Number.isNaN(seriesStart.getTime()) ? seriesStart : baseStart;
+                const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart });
                 // A cancelled series is a historical record, not a live one.
                 // Discord's CANCELED status is terminal and its RRULE carries
                 // no UNTIL (the rule's `end` is not settable), so expanding it
@@ -518,6 +559,15 @@ export function expandRecurrences(
  * "every weekday" special case) and stays in sync with the expansion logic
  * above rather than duplicating a translation table here. Its lowercase
  * sentence is capitalized for display; the rule's punctuation is left alone.
+ *
+ * WARNING: The rule's own "until ..." tail is REMOVED here, never reworded. A
+ * `Stop-On` bound is the instant of local midnight AFTER the named day (which
+ * is what makes the convention inclusive), so `toText()` renders it in UTC as
+ * the following day -- "until December 10" for a series that stops on Dec 9.
+ * Rather than argue with that here, the end date is surfaced on the modal's
+ * DATE row ("until December 9, 2026"), where it reads as the answer to "when
+ * does this run to"; this line stays purely about the cadence ("every week on
+ * Wednesday"). `describeSeriesEnd` supplies the date.
  */
 export function describeRecurrence(event: CalendarEvent): string | null {
     if (!event.isRecurring || !event.recurrenceRule) return null;
@@ -526,8 +576,14 @@ export function describeRecurrence(event: CalendarEvent): string | null {
     // malformed rule as "Every year" instead of admitting we don't know.
     if (!/^FREQ=/i.test(event.recurrenceRule)) return null;
     try {
-        const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart: new Date(event.start) });
-        const text = rule.toText().trim();
+        const baseStart = new Date(event.start);
+        const seriesStart = event.seriesStart ? new Date(event.seriesStart) : null;
+        const dtstart = seriesStart !== null && !Number.isNaN(seriesStart.getTime()) ? seriesStart : baseStart;
+        const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart });
+        const text = rule
+            .toText()
+            .trim()
+            .replace(/\s+until\s+.+$/i, "");
         if (!text) return null;
         return text.charAt(0).toUpperCase() + text.slice(1);
     } catch {
@@ -535,4 +591,46 @@ export function describeRecurrence(event: CalendarEvent): string | null {
         // "no description" rather than surfacing an error to the user.
         return null;
     }
+}
+
+/**
+ * The last day of a repeating series, formatted for display, or null.
+ *
+ * WARNING: `stopOn` is the description's `Stop-On:` convention, which is a LOCAL
+ * calendar date and is INCLUSIVE -- a meeting that day still happens. It is
+ * preferred over the rule's `UNTIL` because that instant is the following
+ * local midnight rendered in UTC, so deriving the date from it would claim the
+ * series runs a day longer than the officer chose. A rule bounded some other
+ * way (a hand-written `UNTIL` with no note) still gets a date, read as the
+ * occurrence it actually stops at.
+ */
+export function describeSeriesEnd(event: CalendarEvent): string | null {
+    if (!event.isRecurring) return null;
+    const fromNote = formatCalendarDate(event.stopOn);
+    if (fromNote) return fromNote;
+    if (!event.recurrenceRule || !/^FREQ=/i.test(event.recurrenceRule)) return null;
+    const match = /;UNTIL=(\d{4})(\d{2})(\d{2})T/i.exec(event.recurrenceRule);
+    if (!match) return null;
+    return formatCalendarDate(`${match[1]}-${match[2]}-${match[3]}`);
+}
+
+/**
+ * Format a `YYYY-MM-DD` as "December 9, 2026" for display, or null.
+ *
+ * Built in UTC on purpose: the date is already a local calendar date, so
+ * formatting it in the viewer's zone would shift it by a day for anyone west
+ * of the team.
+ */
+export function formatCalendarDate(isoDate: string | null | undefined): string | null {
+    if (!isoDate) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+    if (!match) return null;
+    const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    if (Number.isNaN(date.getTime())) return null;
+    return new Intl.DateTimeFormat("en-US", {
+        timeZone: "UTC",
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+    }).format(date);
 }

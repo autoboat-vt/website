@@ -155,7 +155,7 @@ function MetricTile({ series, stroke }: { series: Series; stroke: string }) {
     const Icon = series.icon;
 
     return (
-        <div className="rounded-xl border border-cardborder bg-background/40 p-4">
+        <div className="rounded-xl border border-cardborder bg-bgcolor/40 p-4">
             <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide opacity-60">
                 {Icon && <Icon size={12} aria-hidden="true" />}
                 {series.label}
@@ -179,7 +179,7 @@ function MetricTile({ series, stroke }: { series: Series; stroke: string }) {
 function StatTile({ label, value, icon }: { label: string; value: ReactNode; icon?: LucideIcon }) {
     const Icon = icon;
     return (
-        <div className="rounded-xl border border-cardborder bg-background/40 p-4">
+        <div className="rounded-xl border border-cardborder bg-bgcolor/40 p-4">
             <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide opacity-60">
                 {Icon && <Icon size={12} aria-hidden="true" />}
                 {label}
@@ -251,8 +251,18 @@ export default function MetricsPanel() {
 
     useEffect(() => {
         void poll();
-        const timer = setInterval(() => void poll(), POLL_INTERVAL_MS);
+        const timer = setInterval(() => {
+            if (document.hidden) return;
+            void poll();
+        }, POLL_INTERVAL_MS);
+
+        const onVisibility = () => {
+            if (!document.hidden) void poll();
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+
         return () => {
+            document.removeEventListener("visibilitychange", onVisibility);
             clearInterval(timer);
             abortRef.current?.abort();
         };
@@ -286,7 +296,7 @@ export default function MetricsPanel() {
                 <button
                     type="button"
                     onClick={() => void poll()}
-                    className="flex items-center gap-1.5 rounded-lg border border-cardborder px-3 py-1.5 text-sm hover:bg-background/60"
+                    className="flex items-center gap-1.5 rounded-lg border border-cardborder px-3 py-1.5 text-sm hover:bg-bgcolor/60"
                 >
                     <RefreshCw size={14} aria-hidden="true" />
                     Refresh
@@ -303,7 +313,7 @@ export default function MetricsPanel() {
             {error && (
                 <p className="mt-3 flex items-center gap-2 text-sm text-amber-600 dark:text-amber-400">
                     <AlertCircle size={14} aria-hidden="true" />
-                    {error} Showing the last values received.
+                    {payload !== null ? `${error} Showing the last values received.` : error}
                 </p>
             )}
 

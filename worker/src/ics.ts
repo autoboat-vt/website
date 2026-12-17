@@ -40,6 +40,16 @@ export interface IcsEvent {
     /** RFC 5545 RRULE body without the leading `RRULE:` prefix. */
     recurrenceRule: string | null;
     /**
+     * The series' original start instant (the RRULE's `dtstart`), when it
+     * differs from `start`.
+     *
+     * WARNING: Needed because Discord rolls `scheduled_start_time` forward to the
+     * next occurrence. `DTSTART` must stay at the series' beginning or a
+     * subscriber's client generates only future meetings and the feed loses
+     * the history that the whole archive exists to keep.
+     */
+    seriesStart?: string;
+    /**
      * ISO `YYYY-MM-DD` dates whose occurrence is cancelled. Emitted as
      * `EXDATE` so subscribers' calendar apps omit them. Optional: an event
      * with no cancellations may omit the field entirely.
@@ -82,7 +92,7 @@ const ICS_STATUS: Record<IcsEvent["status"], string> = {
 const encoder = new TextEncoder();
 
 /**
- * Escape a value for an iCalendar TEXT property (RFC 5545 §3.3.11).
+ * Escape a value for an iCalendar TEXT property (RFC 5545 Section 3.3.11).
  * The backslash pass must run first or it would double-escape the escapes
  * added by the later passes.
  */
@@ -96,7 +106,7 @@ function escapeText(value: string): string {
 
 /**
  * Fold a content line to <= 75 octets, with continuation lines starting with
- * a single space (RFC 5545 §3.1). The limit is in octets, so count UTF-8
+ * a single space (RFC 5545 Section 3.1). The limit is in octets, so count UTF-8
  * bytes rather than UTF-16 code units -- splitting a multi-byte character
  * would corrupt the feed. `for...of` iterates code points, so each `ch` is a
  * whole character.
@@ -133,7 +143,8 @@ function formatUtc(date: Date): string {
 
 /** Build a plain (un-escaped) property line -- used for non-TEXT value types. */
 function prop(name: string, value: string): string {
-    return foldLine(`${name}:${value}`);
+    const clean = value.replace(/[\r\n]+/g, "");
+    return foldLine(`${name}:${clean}`);
 }
 
 /** Build an escaped TEXT property line (SUMMARY, DESCRIPTION, LOCATION). */
@@ -142,12 +153,21 @@ function textProp(name: string, value: string): string {
 }
 
 function buildEvent(event: IcsEvent, options: IcsOptions, now: Date): string[] {
-    const start = new Date(event.start);
-    if (Number.isNaN(start.getTime())) return []; // Skip unparseable events.
+    const eventStart = new Date(event.start);
+    if (Number.isNaN(eventStart.getTime())) return []; // Skip unparseable events.
+    // See the note on `IcsEvent.seriesStart`: DTSTART anchors the RRULE, so a
+    // rolled-forward event start would drop every past occurrence.
+    const seriesStart = event.seriesStart ? new Date(event.seriesStart) : null;
+    const start =
+        event.isRecurring && seriesStart !== null && !Number.isNaN(seriesStart.getTime()) ? seriesStart : eventStart;
 
+    // WARNING: The duration comes from the event's OWN start/end pair. `start` may
+    // be the earlier series anchor, and measuring the end against that would
+    // stretch one meeting's length across the whole history.
     const rawEnd = event.end ? new Date(event.end) : null;
-    const hasUsableEnd = rawEnd !== null && !Number.isNaN(rawEnd.getTime()) && rawEnd.getTime() > start.getTime();
-    const end = hasUsableEnd && rawEnd ? rawEnd : new Date(start.getTime() + DEFAULT_DURATION_MS);
+    const hasUsableEnd = rawEnd !== null && !Number.isNaN(rawEnd.getTime()) && rawEnd.getTime() > eventStart.getTime();
+    const durationMs = hasUsableEnd && rawEnd ? rawEnd.getTime() - eventStart.getTime() : DEFAULT_DURATION_MS;
+    const end = new Date(start.getTime() + durationMs);
 
     // UID is stable per Discord event so a client updating an existing
     // subscription rewrites the event in place instead of duplicating it.
@@ -164,7 +184,7 @@ function buildEvent(event: IcsEvent, options: IcsOptions, now: Date): string[] {
     if (event.description) lines.push(textProp("DESCRIPTION", event.description));
     if (event.location) lines.push(textProp("LOCATION", event.location));
 
-    lines.push(prop("STATUS", ICS_STATUS[event.status]));
+    lines.push(prop("STATUS", ICS_STATUS[event.status] ?? "CONFIRMED"));
     // URL is a URI value type -- do not run it through escapeText, which
     // would mangle any comma or semicolon in the query string.
     lines.push(prop("URL", `https://discord.com/channels/${options.guildId}/${event.id}`));
@@ -173,7 +193,12 @@ function buildEvent(event: IcsEvent, options: IcsOptions, now: Date): string[] {
     // body without the leading "RRULE:" prefix (matching the JSON payload's
     // `recurrenceRule` field); anything else is dropped rather than risking
     // a rule that makes clients reject the whole calendar.
-    if (event.isRecurring && event.recurrenceRule && /^FREQ=/i.test(event.recurrenceRule)) {
+    if (
+        event.isRecurring &&
+        event.recurrenceRule &&
+        /^FREQ=/i.test(event.recurrenceRule) &&
+        !/[\r\n]/.test(event.recurrenceRule)
+    ) {
         lines.push(prop("RRULE", event.recurrenceRule));
     }
 

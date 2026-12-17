@@ -79,6 +79,10 @@ for (const page of pages) {
     // destination inside dist/documentation/ even if the manifest were
     // hand-edited, so a malformed entry cannot write outside the build.
     const segments = page.path.split("/").filter(Boolean);
+    if (segments.some((segment) => segment === "." || segment === "..")) {
+        console.error(`docs-stubs: refusing invalid path "${page.path}"`);
+        process.exit(1);
+    }
     const dest = join(DIST, "documentation", ...segments, "index.html");
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(LOADER, dest);

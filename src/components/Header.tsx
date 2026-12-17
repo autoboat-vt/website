@@ -23,7 +23,18 @@ const NAV_LINKS: NavLinkItem[] = [
 export default function Header() {
     const [open, setOpen] = useState(false);
     const [animating, setAnimating] = useState(false);
+    const [isMobile, setIsMobile] = useState(() =>
+        typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 499px)").matches : false,
+    );
     const { theme, toggleTheme } = useTheme();
+
+    useEffect(() => {
+        if (typeof window.matchMedia !== "function") return;
+        const mq = window.matchMedia("(max-width: 499px)");
+        const onChange = () => setIsMobile(mq.matches);
+        mq.addEventListener("change", onChange);
+        return () => mq.removeEventListener("change", onChange);
+    }, []);
 
     const closeMenu = () => {
         if (animating) return;
@@ -83,7 +94,7 @@ export default function Header() {
                 <div
                     className="nav__links flex items-center justify-self-center gap-6 whitespace-nowrap max-[1099px]:gap-5 max-[999px]:gap-4 max-[799px]:gap-3 max-[599px]:gap-2 max-[499px]:gap-1.5"
                     id="site-links"
-                    aria-hidden={!open}
+                    aria-hidden={isMobile && !open ? true : undefined}
                 >
                     {NAV_LINKS.map((link) => (
                         <NavLink

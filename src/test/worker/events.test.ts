@@ -1,7 +1,9 @@
 import { rrulestr } from "rrule";
 import { type DiscordGuildScheduledEvent, normalizeEvents } from "../../../worker/src/events";
 import { buildCalendar } from "../../../worker/src/ics";
-import { type CalendarEvent, describeRecurrence } from "../../lib/discord";
+import { type CalendarEvent, describeRecurrence, describeSeriesEnd, expandRecurrences } from "../../lib/discord";
+
+type ClientEvent = CalendarEvent;
 
 /**
  * Integration tests for the full Discord-payload -> calendar-feed path.
@@ -240,10 +242,11 @@ describe("Discord payload -> .ics feed", () => {
                 },
             }),
         ]);
-        // describeRecurrence (client-side) renders this; assert the converted
-        // body is what feeds it.
+        // The cadence line and the end date are separate: the date row reads
+        // the bound, the repeat row stays about the cadence.
         expect(event?.recurrenceRule).toContain("UNTIL=20261103T190000Z");
-        expect(describeRecurrence(event as CalendarEvent)).toContain("until November 3, 2026");
+        expect(describeRecurrence(event as CalendarEvent)).toBe("Every week on Tuesday");
+        expect(describeSeriesEnd(event as CalendarEvent)).toBe("November 3, 2026");
     });
 
     // Discord has no per-occurrence exception mechanism; the team writes
@@ -376,6 +379,214 @@ describe("Discord payload -> .ics feed", () => {
                 .map((d) => d.toISOString().slice(0, 10));
             expect(generated).toContain("2026-10-13");
             expect(event?.cancelledDates).toContain("2026-10-13");
+        });
+    });
+
+    // Discord ROLLS a recurring event's scheduled_start_time forward to the
+    // next occurrence once each one passes; the rule's own `start` keeps the
+    // series' original anchor. Expanding from the rolled start generates only
+    // future meetings, which is why past events vanished from the calendar.
+    describe("rolling start times (past occurrences)", () => {
+        const rolledSunday = (extra: Partial<DiscordGuildScheduledEvent> = {}) =>
+            discordEvent({
+                description: null,
+                name: "Electrical Team Meeting",
+                scheduled_start_time: "2026-12-13T16:00:00.000Z",
+                scheduled_end_time: "2026-12-13T17:00:00.000Z",
+                recurrence_rule: {
+                    // The original series anchor, months before the reported start.
+                    start: "2026-09-13T16:00:00.000Z",
+                    frequency: 2,
+                    interval: 1,
+                    by_weekday: [6], // SUNDAY
+                },
+                ...extra,
+            });
+
+        it("keeps the series anchor as seriesStart", () => {
+            const [event] = normalizeEvents([rolledSunday()]);
+            expect(event?.start).toBe("2026-12-13T16:00:00.000Z");
+            expect(event?.seriesStart).toBe("2026-09-13T16:00:00.000Z");
+        });
+
+        it("omits seriesStart when the rule has not advanced", () => {
+            const [event] = normalizeEvents([
+                discordEvent({
+                    scheduled_start_time: "2026-09-13T16:00:00.000Z",
+                    recurrence_rule: {
+                        start: "2026-09-13T16:00:00.000Z",
+                        frequency: 2,
+                        interval: 1,
+                        by_weekday: [6],
+                    },
+                }),
+            ]);
+            // Absent (not equal) so an unadvanced record is not rewritten.
+            expect(event).not.toHaveProperty("seriesStart");
+        });
+
+        it("generates past occurrences from the series anchor, not the rolled start", () => {
+            const [event] = normalizeEvents([rolledSunday()]);
+            const rule = rrulestr(`RRULE:${event?.recurrenceRule}`, {
+                dtstart: new Date(event?.seriesStart as string),
+            });
+            const november = rule
+                .between(new Date("2026-11-01T00:00:00Z"), new Date("2026-11-30T00:00:00Z"), true)
+                .map((d) => d.toISOString().slice(0, 10));
+            // Five Sundays in November 2026 (Nov 29 included).
+            expect(november).toEqual(["2026-11-01", "2026-11-08", "2026-11-15", "2026-11-22", "2026-11-29"]);
+        });
+
+        it("shows past occurrences on the grid through expandRecurrences", () => {
+            const [event] = normalizeEvents([rolledSunday()]);
+            // The ClientEvent shape is structurally compatible; only the
+            // optional seriesStart matters to the expansion.
+            const occurrences = expandRecurrences(
+                [event as unknown as ClientEvent],
+                new Date("2026-11-01T00:00:00Z"),
+                new Date("2026-11-30T00:00:00Z"),
+            );
+            expect(occurrences.map((o) => o.start.toISOString().slice(0, 10))).toEqual([
+                "2026-11-01",
+                "2026-11-08",
+                "2026-11-15",
+                "2026-11-22",
+                "2026-11-29",
+            ]);
+        });
+
+        it("anchors the .ics DTSTART at the series start", () => {
+            const lines = feedFrom([rolledSunday()]);
+            // Clients expand the RRULE themselves, so DTSTART has to be the
+            // series' beginning or the feed loses its history too.
+            expect(lines).toContain("DTSTART:20260913T160000Z");
+            expect(lines).toContain("DTEND:20260913T170000Z");
+            expect(lines).toContain("RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=SU");
+        });
+    });
+
+    // A series created from the website cannot carry a recurrence end (Discord
+    // rejects `end`), so the last day lives in the description. These cover the
+    // whole path: description text -> Stop-On -> RRULE UNTIL -> feed and grid.
+    describe("Stop-On notes in the description", () => {
+        // A Wednesday series through the fall semester.
+        const weeklyWednesday = (description: string) =>
+            discordEvent({
+                description,
+                scheduled_start_time: "2026-09-02T23:00:00.000Z", // Wed 7pm EDT
+                scheduled_end_time: "2026-09-03T00:00:00.000Z",
+                recurrence_rule: {
+                    start: "2026-09-02T23:00:00.000Z",
+                    frequency: 2, // WEEKLY
+                    interval: 1,
+                    by_weekday: [2], // WEDNESDAY
+                },
+            });
+
+        it("bounds the RRULE at the END of the named local day (inclusive)", () => {
+            const lines = feedFrom([weeklyWednesday("Stop-On: 2026-12-09")]);
+            // Dec 9 is EST, so the bound is 04:59:59.999Z on Dec 10.
+            expect(lines).toContain("RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+        });
+
+        it("still includes the meeting on the stop-on date", () => {
+            const [event] = normalizeEvents([weeklyWednesday("Stop-On: 2026-12-09")]);
+            const rule = rrulestr(`RRULE:${event?.recurrenceRule}`, { dtstart: new Date(event?.start as string) });
+            const dates = rule
+                .between(new Date("2026-12-01T00:00:00Z"), new Date("2027-01-15T00:00:00Z"), true)
+                .map((d) => d.toISOString().slice(0, 10));
+            // Dec 9 happens; Dec 16 does not.
+            expect(dates).toContain("2026-12-09");
+            expect(dates).not.toContain("2026-12-16");
+        });
+
+        it("parses the month-name form officers write by hand", () => {
+            const lines = feedFrom([weeklyWednesday("Stop-On: December 9th 2026")]);
+            expect(lines).toContain("RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+        });
+
+        it("exposes stopOn on the normalized event and describes the bound", () => {
+            const [event] = normalizeEvents([weeklyWednesday("Stop-On: 2026-12-09")]);
+            expect(event?.stopOn).toBe("2026-12-09");
+            // The officer picked Dec 9; the UNTIL instant is Dec 10 UTC. The
+            // modal must name the date they chose, on the date row.
+            expect(describeRecurrence(event as CalendarEvent)).toBe("Every week on Wednesday");
+            expect(describeSeriesEnd(event as CalendarEvent)).toBe("December 9, 2026");
+        });
+
+        it("strips the note line from the description", () => {
+            const [event] = normalizeEvents([weeklyWednesday("Bring your laptop.\nStop-On: December 9th 2026")]);
+            expect(event?.description).toBe("Bring your laptop.");
+        });
+
+        it("keeps the Cancelled: note working alongside a Stop-On note", () => {
+            const lines = feedFrom([weeklyWednesday("Cancelled: October 14th 2026\nStop-On: December 9th 2026")]);
+            expect(lines).toContain("RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+            expect(lines).toContain("EXDATE:20261014T230000Z");
+        });
+
+        it("leaves the series unbounded when there is no note", () => {
+            const [event] = normalizeEvents([weeklyWednesday("Just a normal sync.")]);
+            expect(event?.recurrenceRule).not.toContain("UNTIL");
+            // ABSENT rather than null: the key is omitted on unbounded events
+            // so archived records do not all change shape.
+            expect(event).not.toHaveProperty("stopOn");
+        });
+
+        it("keeps a stop-on date that is before the NEXT occurrence", () => {
+            // The regression: Discord rolled this series to Dec 16 while the
+            // bound is Dec 9, so the last real meeting already happened. The
+            // bound is legitimate (it is after the series start) and must be
+            // honoured, or the series keeps rendering meetings after the date
+            // the officer chose.
+            const [event] = normalizeEvents([
+                discordEvent({
+                    description: "Location: **Whittemore Hall, Room 277**\nStop-On: 2026-12-09",
+                    scheduled_start_time: "2026-12-16T22:30:00.000Z",
+                    recurrence_rule: {
+                        start: "2026-11-11T22:30:00.000Z",
+                        frequency: 2,
+                        interval: 1,
+                        by_weekday: [2], // WEDNESDAY
+                    },
+                }),
+            ]);
+            expect(event?.recurrenceRule).toContain("UNTIL=20261210T045959Z");
+            expect(event?.stopOn).toBe("2026-12-09");
+            expect(event?.seriesStart).toBe("2026-11-11T22:30:00.000Z");
+        });
+
+        it("ignores a stop-on date before the event starts", () => {
+            // A typo'd year must not erase the whole series.
+            const [event] = normalizeEvents([weeklyWednesday("Stop-On: 2025-12-09")]);
+            expect(event?.recurrenceRule).not.toContain("UNTIL");
+            // ABSENT rather than null: the key is omitted on unbounded events
+            // so archived records do not all change shape.
+            expect(event).not.toHaveProperty("stopOn");
+        });
+
+        it("ignores a note on a one-off event", () => {
+            // There is no RRULE to bound; the field would be meaningless.
+            const [event] = normalizeEvents([discordEvent({ description: "Stop-On: 2026-12-09" })]);
+            expect(event?.recurrenceRule).toBeNull();
+            expect(event).not.toHaveProperty("stopOn");
+        });
+
+        it("does not extend a rule Discord already bounded", () => {
+            // Discord's own end wins; a description line must not push a series
+            // past what the server says.
+            const raw = weeklyWednesday("Stop-On: 2027-06-30");
+            raw.recurrence_rule = {
+                ...(raw.recurrence_rule as NonNullable<typeof raw.recurrence_rule>),
+                end: "2026-11-03T23:00:00.000Z",
+            };
+            const [event] = normalizeEvents([raw]);
+            expect(event?.recurrenceRule).toContain("UNTIL=20261103T230000Z");
+            expect(event?.recurrenceRule).not.toContain("2027");
+            // And the event must not claim the ignored date either, or the
+            // modal would say "through June" for a series ending in November.
+            expect(event).not.toHaveProperty("stopOn");
+            expect(describeSeriesEnd(event as CalendarEvent)).toBe("November 3, 2026");
         });
     });
 });

@@ -1,6 +1,13 @@
 import { AlertCircle, Check, EyeOff, ImagePlus, Loader2, LogIn, LogOut, RotateCcw, UserKey } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { beginLogin, clearSession, loadSession, ManageError, type ManageSession } from "../lib/eventManage";
+import {
+    beginLogin,
+    clearSession,
+    loadSession,
+    ManageError,
+    type ManageSession,
+    subscribeSession,
+} from "../lib/eventManage";
 import {
     ACCEPT_ATTRIBUTE,
     type GalleryImage as DriveImage,
@@ -165,14 +172,8 @@ export default function GalleryUpload({ onUploaded }: GalleryUploadProps) {
         if (open && session) void reloadHidden(session);
     }, [open, session, reloadHidden]);
 
-    // A session that expired while this tab sat open should not present an
-    // upload form that will only 401. Re-reading on focus keeps it honest
-    // without a timer.
-    useEffect(() => {
-        const sync = () => setSession(loadSession());
-        globalThis.addEventListener?.("focus", sync);
-        return () => globalThis.removeEventListener?.("focus", sync);
-    }, []);
+    // Keep synchronized with sign-in, sign-out, 401 expiry, and tab focus.
+    useEffect(() => subscribeSession(() => setSession(loadSession())), []);
 
     /**
      * Finish a login if Discord just redirected back to this page.
@@ -190,30 +191,26 @@ export default function GalleryUpload({ onUploaded }: GalleryUploadProps) {
      */
     useEffect(() => {
         const controller = new AbortController();
-        completeLoginFromUrl()
-            .then((result) => {
-                if (controller.signal.aborted) return;
-                switch (result.kind) {
-                    case "success":
-                        setSession(result.session);
-                        setDenied(null);
-                        break;
-                    case "denied":
-                        setDenied(result.error);
-                        setOpen(true);
-                        setError(null);
-                        break;
-                    case "failed":
-                        setError(result.message);
-                        setOpen(true);
-                        break;
-                    default:
-                        break;
-                }
-            })
-            .finally(() => {
-                if (!controller.signal.aborted) setStatus("idle");
-            });
+        completeLoginFromUrl().then((result) => {
+            if (controller.signal.aborted) return;
+            switch (result.kind) {
+                case "success":
+                    setSession(result.session);
+                    setDenied(null);
+                    break;
+                case "denied":
+                    setDenied(result.error);
+                    setOpen(true);
+                    setError(null);
+                    break;
+                case "failed":
+                    setError(result.message);
+                    setOpen(true);
+                    break;
+                default:
+                    break;
+            }
+        });
         return () => controller.abort();
     }, []);
 
@@ -324,9 +321,11 @@ export default function GalleryUpload({ onUploaded }: GalleryUploadProps) {
 
                     {!session ? (
                         <>
-                            <p className="gallery-upload__intro">
-                                Only officers can add photos. Sign in with Discord to continue.
-                            </p>
+                            {!denied && (
+                                <p className="gallery-upload__intro">
+                                    Only officers can add photos. Sign in with Discord to continue.
+                                </p>
+                            )}
                             {denied && (
                                 <div className="gallery-upload__denied" role="alert">
                                     <p className="gallery-upload__denied-title">
@@ -334,6 +333,12 @@ export default function GalleryUpload({ onUploaded }: GalleryUploadProps) {
                                         Not allowed
                                     </p>
                                     <p className="gallery-upload__denied-body">{denied.remedy}</p>
+                                    {denied.reason === "not-a-member" && (
+                                        <button type="button" className="btn btn--sm" onClick={handleLogin}>
+                                            <LogIn size={16} aria-hidden="true" />
+                                            Sign in with a different account
+                                        </button>
+                                    )}
                                 </div>
                             )}
                             {error && (
@@ -342,12 +347,14 @@ export default function GalleryUpload({ onUploaded }: GalleryUploadProps) {
                                     {error}
                                 </p>
                             )}
-                            <div className="gallery-upload__actions">
-                                <button type="button" className="btn btn--sm" onClick={handleLogin}>
-                                    <LogIn size={16} aria-hidden="true" />
-                                    Sign in with Discord
-                                </button>
-                            </div>
+                            {!denied && (
+                                <div className="gallery-upload__actions">
+                                    <button type="button" className="btn btn--sm" onClick={handleLogin}>
+                                        <LogIn size={16} aria-hidden="true" />
+                                        Sign in with Discord
+                                    </button>
+                                </div>
+                            )}
                         </>
                     ) : (
                         <>

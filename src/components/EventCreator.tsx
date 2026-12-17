@@ -8,6 +8,7 @@ import {
     loadSession,
     ManageError,
     type ManageSession,
+    subscribeSession,
 } from "../lib/eventManage";
 import { completeLoginFromUrl } from "../lib/loginRedirect";
 import { announceDropdownOpen, useCloseOnOtherDropdownOpen } from "./calendarDropdown";
@@ -167,8 +168,13 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
     const [noChannel, setNoChannel] = useState(false);
     const [location, setLocation] = useState("");
     const [repeat, setRepeat] = useState<RepeatChoice>("none");
+    // Last day the series runs, as the `YYYY-MM-DD` a date input produces.
+    // Only meaningful when the event repeats; the field is hidden otherwise.
+    const [stopOn, setStopOn] = useState("");
 
     const isExternal = noChannel;
+
+    useEffect(() => subscribeSession(() => setSession(loadSession())), []);
 
     /**
      * Finish a login if Discord just redirected back with `?code=`.
@@ -180,32 +186,28 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
      */
     useEffect(() => {
         const controller = new AbortController();
-        completeLoginFromUrl()
-            .then((result) => {
-                if (controller.signal.aborted) return;
-                switch (result.kind) {
-                    case "success":
-                        setSession(result.session);
-                        setDenied(null);
-                        setOpen(true);
-                        break;
-                    case "denied":
-                        setDenied(result.error);
-                        setOpen(true);
-                        setError(null);
-                        break;
-                    case "failed":
-                        setError(result.message);
-                        setOpen(true);
-                        break;
-                    default:
-                        // No redirect in the URL: nothing to do.
-                        break;
-                }
-            })
-            .finally(() => {
-                if (!controller.signal.aborted) setBusy(false);
-            });
+        completeLoginFromUrl().then((result) => {
+            if (controller.signal.aborted) return;
+            switch (result.kind) {
+                case "success":
+                    setSession(result.session);
+                    setDenied(null);
+                    setOpen(true);
+                    break;
+                case "denied":
+                    setDenied(result.error);
+                    setOpen(true);
+                    setError(null);
+                    break;
+                case "failed":
+                    setError(result.message);
+                    setOpen(true);
+                    break;
+                default:
+                    // No redirect in the URL: nothing to do.
+                    break;
+            }
+        });
         return () => controller.abort();
     }, []);
 
@@ -257,6 +259,7 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
                 channelId: isExternal ? null : channelId,
                 location: trimmedLocation || null,
                 recurrence: buildRecurrence(repeat, startLocal),
+                stopOn: repeat === "none" || !stopOn ? null : stopOn,
             });
 
             const where = result.officerOnly ? " (officers only)" : "";
@@ -268,6 +271,7 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
             setEndLocal("");
             setLocation("");
             setRepeat("none");
+            setStopOn("");
             onCreated?.();
         } catch (err) {
             if (err instanceof ManageError) {
@@ -391,7 +395,17 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
 
                             <label className="calendar-add__field">
                                 <FieldLabel>Repeats</FieldLabel>
-                                <select value={repeat} onChange={(e) => setRepeat(e.target.value as RepeatChoice)}>
+                                <select
+                                    value={repeat}
+                                    onChange={(e) => {
+                                        const choice = e.target.value as RepeatChoice;
+                                        setRepeat(choice);
+                                        // A one-off has no series to bound, and
+                                        // keeping the date would make it reappear
+                                        // silently if the user switched back.
+                                        if (choice === "none") setStopOn("");
+                                    }}
+                                >
                                     {(Object.keys(REPEAT_LABELS) as RepeatChoice[]).map((choice) => (
                                         <option key={choice} value={choice}>
                                             {REPEAT_LABELS[choice]}
@@ -399,6 +413,25 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
                                     ))}
                                 </select>
                             </label>
+
+                            {/* The last day of the series. Only shown when the
+                                event repeats, because a one-off has no series to
+                                bound. INCLUSIVE: a meeting on this date still
+                                happens. The value is a local calendar date that
+                                the Worker stores in the description (Discord
+                                rejects a recurrence end) and turns into RRULE
+                                UNTIL. */}
+                            {repeat !== "none" && (
+                                <label className="calendar-add__field">
+                                    <FieldLabel>Stop on</FieldLabel>
+                                    <input
+                                        type="date"
+                                        value={stopOn}
+                                        onChange={(e) => setStopOn(e.target.value)}
+                                        min={startLocal ? startLocal.slice(0, 10) : undefined}
+                                    />
+                                </label>
+                            )}
 
                             <label className="calendar-add__checkbox">
                                 <input

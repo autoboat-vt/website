@@ -137,6 +137,25 @@ describe("validateGalleryUpload", () => {
         expect(result.ok && result.value.mimeType).toBe("image/png");
     });
 
+    it("allows a blank, missing, or octet-stream declared MIME type so byte sniffing decides", () => {
+        expect(validateGalleryUpload({ name: "boat.jpg", mimeType: "", size: 1000 })).toEqual({
+            ok: true,
+            value: { name: "boat.jpg", mimeType: "" },
+        });
+        expect(validateGalleryUpload({ name: "boat.jpg", mimeType: "   ", size: 1000 })).toEqual({
+            ok: true,
+            value: { name: "boat.jpg", mimeType: "" },
+        });
+        expect(validateGalleryUpload({ name: "boat.jpg", size: 1000 })).toEqual({
+            ok: true,
+            value: { name: "boat.jpg", mimeType: "" },
+        });
+        expect(validateGalleryUpload({ name: "boat.jpg", mimeType: "application/octet-stream", size: 1000 })).toEqual({
+            ok: true,
+            value: { name: "boat.jpg", mimeType: "application/octet-stream" },
+        });
+    });
+
     it("refuses an unsupported type", () => {
         const result = validateGalleryUpload({ name: "a.pdf", mimeType: "application/pdf", size: 10 });
         expect(result.ok).toBe(false);

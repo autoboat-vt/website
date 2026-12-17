@@ -678,11 +678,17 @@ describe("deleting an event removes it from the calendar", () => {
         expect(kv.writes).toEqual({});
     });
 
-    it("queries only the deletion action type, not the whole audit log", async () => {
+    it("queries only the deletion action type, and stops after one page when fewer than 100 entries return", async () => {
         // Filtering server-side keeps the request small and the parse trivial;
         // this pins the query so it cannot silently degrade to an unfiltered
-        // read.
-        const calls = stubDiscord();
+        // read. Also verifies F7: a partial page (< 100) stops pagination
+        // without issuing a second empty &before= call.
+        const calls = stubDiscord({
+            auditLogEntries: [{ id: "900000000000000001", action_type: 102, target_id: "deleted-1" }] as unknown as {
+                action_type: number;
+                target_id: string;
+            }[],
+        });
         const { ctx } = makeCtx();
         await worker.fetch(
             new Request("https://worker.test/events"),
@@ -690,8 +696,9 @@ describe("deleting an event removes it from the calendar", () => {
             ctx as never,
         );
 
-        const auditCall = calls.find((u) => u.includes("/audit-logs"));
-        expect(auditCall).toContain("action_type=102");
+        const auditCalls = calls.filter((u) => u.includes("/audit-logs"));
+        expect(auditCalls).toHaveLength(1);
+        expect(auditCalls[0]).toContain("action_type=102");
     });
 
     // --- the .ics feed ------------------------------------------------------
@@ -856,6 +863,37 @@ describe("caching", () => {
         expect(body.map((e) => e.id)).toEqual(["public-1"]);
         // No Discord traffic at all -- the cache was warm.
         expect(calls).toHaveLength(0);
+    });
+
+    it("re-reads KV without cacheTtl when the edge-cached entry is stale, skipping Discord if fresh", async () => {
+        const freshEvents = [{ ...discordEvent("public-1", "Fresh From KV", SOFTWARE_VOICE), audience: "public" }];
+        const staleEvents = [{ ...discordEvent("public-1", "Stale From PoP", SOFTWARE_VOICE), audience: "public" }];
+        const kv = {
+            writes: {} as Record<string, unknown>,
+            async get(_key: string, options?: { type?: string; cacheTtl?: number }) {
+                if (options?.cacheTtl !== undefined) {
+                    return { fetchedAt: Date.now() - 120_000, events: staleEvents };
+                }
+                return { fetchedAt: Date.now(), events: freshEvents };
+            },
+            async put(key: string, value: string) {
+                this.writes[key] = JSON.parse(value);
+            },
+        };
+        const calls = stubDiscord();
+        const { ctx } = makeCtx();
+
+        const res = await worker.fetch(
+            new Request("https://worker.test/events"),
+            { ...ENV, EVENTS_KV: kv } as never,
+            ctx as never,
+        );
+        const body = (await res.json()) as { name: string }[];
+
+        expect(res.headers.get("X-Cache")).toBe("HIT");
+        expect(body.map((e) => e.name)).toEqual(["Fresh From KV"]);
+        expect(calls).toHaveLength(0);
+        expect(kv.writes).toEqual({});
     });
 
     it("refetches once the entry is older than the TTL", async () => {

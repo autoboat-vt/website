@@ -10,7 +10,7 @@
  * WIRE FORMAT
  *
  *   GET /gallery ->
- *     { syncedAt: number | null, images: GalleryImage[], pending: number, warning: string | null }
+ *     { syncedAt: number | null, images: GalleryImage[], pending: number, warning: string | null, order: string[] }
  *
  *   POST /manage/gallery   (multipart/form-data, field "file", Bearer session)
  *     -> { id, name, mirrored: boolean }
@@ -69,6 +69,8 @@ export interface GalleryManifest {
     pending: number;
     /** A human-readable note when the last sync was incomplete. */
     warning: string | null;
+    /** Saved tile-key display order (`drive:<id>` / `site:<src>`), or empty. */
+    order: string[];
 }
 
 /**
@@ -180,17 +182,19 @@ function toGalleryImage(entry: GalleryImage): GalleryImage {
  * gallery is broken", which is a worse failure than showing the other photos.
  */
 export function parseManifest(body: unknown): GalleryManifest {
-    const empty: GalleryManifest = { syncedAt: null, images: [], pending: 0, warning: null };
+    const empty: GalleryManifest = { syncedAt: null, images: [], pending: 0, warning: null, order: [] };
     if (typeof body !== "object" || body === null) return empty;
     const raw = body as Record<string, unknown>;
 
     const images = Array.isArray(raw.images) ? raw.images.filter(isGalleryImage).map(toGalleryImage) : [];
+    const order = Array.isArray(raw.order) ? raw.order.filter((k): k is string => typeof k === "string") : [];
 
     return {
         syncedAt: typeof raw.syncedAt === "number" && Number.isFinite(raw.syncedAt) ? raw.syncedAt : null,
         images,
         pending: typeof raw.pending === "number" && Number.isFinite(raw.pending) ? raw.pending : 0,
         warning: typeof raw.warning === "string" && raw.warning ? raw.warning : null,
+        order,
     };
 }
 
@@ -229,7 +233,7 @@ export class GalleryError extends Error {
  */
 async function describeFetchFailure(url: string, err: unknown): Promise<GalleryError> {
     if (err instanceof Error && err.name === "AbortError") {
-        return new GalleryError("The request was cancelled.", 0);
+        throw err;
     }
     try {
         await fetch(url, { mode: "no-cors", cache: "no-store" });
@@ -259,6 +263,15 @@ async function errorFrom(res: Response): Promise<GalleryError> {
     return new GalleryError(message, res.status, { notConfigured: res.status === 503 });
 }
 
+/** Parse a successful response as JSON, throwing GalleryError on malformed bodies. */
+async function parseJsonBody(res: Response): Promise<unknown> {
+    try {
+        return await res.json();
+    } catch {
+        throw new GalleryError("The gallery service returned an unusable response.", 502);
+    }
+}
+
 /**
  * Fetch the gallery manifest.
  *
@@ -274,7 +287,7 @@ export async function fetchGalleryManifest(signal?: AbortSignal): Promise<Galler
         throw await describeFetchFailure(GALLERY_URL, err);
     }
     if (!res.ok) throw await errorFrom(res);
-    return parseManifest(await res.json());
+    return parseManifest(await parseJsonBody(res));
 }
 
 /** Accepted upload types, mirrored from the Worker so the picker can filter. */
@@ -366,7 +379,8 @@ export async function uploadImage(session: ManageSession, file: File): Promise<U
         throw galleryError;
     }
 
-    const body = (await res.json()) as Record<string, unknown>;
+    const parsed = await parseJsonBody(res);
+    const body = (typeof parsed === "object" && parsed !== null ? parsed : {}) as Record<string, unknown>;
     if (typeof body.id !== "string" || !body.id) {
         throw new GalleryError("The upload response was unusable.", 502);
     }
@@ -493,7 +507,11 @@ export async function fetchHiddenPhotos(session: ManageSession): Promise<Gallery
         throw galleryError;
     }
 
-    const body = (await res.json()) as Record<string, unknown>;
+    const parsedHidden = await parseJsonBody(res);
+    const body = (typeof parsedHidden === "object" && parsedHidden !== null ? parsedHidden : {}) as Record<
+        string,
+        unknown
+    >;
     const images = Array.isArray(body.images) ? body.images.filter(isGalleryImage) : [];
     return images.map(toGalleryImage);
 }

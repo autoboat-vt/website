@@ -7,6 +7,7 @@ import { CircleMarker, MapContainer, TileLayer } from "react-leaflet";
 // missing) -- the map showed scrambled or blank tiles inside the modal. Vite
 // dedupes the shared sheet, so importing it twice costs nothing extra.
 import "leaflet/dist/leaflet.css";
+import { MAPTILER_TILE_URL } from "../lib/mapTiles";
 
 /**
  * Small static map for a calendar event's physical location. The location is
@@ -18,9 +19,10 @@ import "leaflet/dist/leaflet.css";
  * Google Maps for real navigation.
  */
 
-/** Same read-only MapTiler style as LiveMap so the two maps look the same. */
-const MAPTILER_KEY = "M9yBkV9J49pYUg5o8SGC";
-const TILE_URL = `https://api.maptiler.com/maps/openstreetmap/{z}/{x}/{y}.jpg?key=${MAPTILER_KEY}`;
+/**
+ * Same read-only MapTiler style as LiveMap via `src/lib/mapTiles.ts`.
+ */
+const TILE_URL = MAPTILER_TILE_URL;
 const TILE_ATTRIBUTION =
     '&copy; <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener">MapTiler</a> ' +
     '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>';

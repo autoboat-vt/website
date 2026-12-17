@@ -132,6 +132,20 @@ then. A recurring event's base `scheduled_start_time` also rolls forward and is
 used as `dtstart`, so past occurrences of a still-live series vanish too unless
 the RRULE re-derives them.
 
+WARNING: **Discord ROLLS a recurring event's `scheduled_start_time` forward**, so
+the event object only ever describes the NEXT meeting. Using it as the RRULE's
+`dtstart` generates future occurrences and nothing else, which is exactly why
+past meetings vanished from the grid and the `.ics` feed even though the archive
+kept every event. The original anchor is `recurrence_rule.start` ("starting time
+of the recurrence interval"), which Discord does not roll. `resolveSeriesStart`
+in `events.ts` takes the EARLIEST of the two -- correct whether or not that field
+ever starts rolling too, since the earlier value can only add history -- and the
+result rides on `CalendarEvent.seriesStart`. It is absent (not null) when the
+two agree, so an unadvanced record is not rewritten. Both `expandRecurrences`
+and `ics.ts` pass `seriesStart` as `dtstart`, and the `.ics` `DTEND` keeps the
+duration measured from the event's OWN `start`/`end` pair, not from the shifted
+anchor.
+
 WARNING: **Retention is UNBOUNDED: every event the Worker has ever seen is kept.**
 The team asked to keep the whole history, so there is no default cutoff.
 `RETENTION_DAYS` is an opt-in escape hatch for age-based pruning, not the
@@ -497,26 +511,7 @@ payload shows `FREQ=WEEKLY;INTERVAL=2;BYDAY=TU` with no `UNTIL`. Keep the branch
 (it is correct if Discord ever populates `end`, and it is covered by tests), but
 do not expect it to fire today.
 
-WARNING: **`recurrence_rule.start` can disagree with `scheduled_start_time`, and we
-currently ignore it.** Verified live on 2026-09-22: the "Software Team Meeting"
-event had `scheduled_start_time = 2026-09-27T17:30:00Z` while its
-`recurrence_rule.start = 2026-09-20T17:30:00Z` -- Discord had already advanced the
-event's start to the next un-elapsed occurrence, while the rule still described the
-true series origin. `recurrence.ts` does not carry `start` through to the RRULE
-body, so the client feeds `scheduled_start_time` into `rrulestr` as `dtstart`.
-Measured effect on that event over a 2026-09-01..10-15 window: **dtstart=09-27
-yields 3 occurrences (09-27, 10-04, 10-11); dtstart=09-20 yields 4 (adding
-09-20).** The earlier occurrence is silently dropped. The `.ics` feed is unaffected
-for the same reason (clients anchor on `DTSTART`, so they simply never generate the
-earlier one). This is a real but low-severity data-loss-at-the-margin bug: it only
-bites for rules whose `INTERVAL`/`BYDAY` filter does not re-derive the dropped
-date, and only for series that started before the current period. Fixing it means
-threading `rule.start` into the payload and using it as `dtstart`, which changes
-the expanded set -- do that deliberately, with tests, not incidentally. NOTE:
-`General Body Meeting` had the two fields agreeing (`2026-09-29` both), so the
-disagreement is not universal -- and an aligned `rule.start` coincides exactly with
-`scheduled_start_time`, suggesting `scheduled_start_time` marks the *next*
-occurrence while `rule.start` marks the series origin.
+NOTE: **`recurrence_rule.start` can disagree with `scheduled_start_time`**, because Discord advances `scheduled_start_time` to the next un-elapsed occurrence while `recurrence_rule.start` keeps the original series anchor. `resolveSeriesStart` in `worker/src/events.ts` takes the earliest of the two and ships it as `CalendarEvent.seriesStart` (omitted when they agree), and both `expandRecurrences` and `ics.ts` pass `seriesStart` as `dtstart` so past occurrences of a live series stay intact. (See "Past-event retention" above.)
 
 Discord's RRULE subset (as of API v10 / 2026) is:
 
@@ -615,6 +610,80 @@ consumer, deliberately:
 The per-occurrence consumer split (the JSON route emits `cancelledDates`, the
 website renders the occurrence flagged, the feed omits it via `EXDATE`) is
 documented in `calendar.instructions.md` under "Client-side recurrence expansion".
+
+## Stop-On (in-description series end)
+
+Discord **will not accept a recurrence end date**. The rule object's `end` and
+`count` are both documented as "Cannot be set externally currently", and there is
+no other field that means "stop after May". A series created from the website can
+therefore only be bounded by writing the last day somewhere the read path can see
+it, which is the description.
+
+```
+Location: **Lavery Hall 335**
+Stop-On: 2026-12-09
+```
+
+WARNING: **"Stop-On" is INCLUSIVE.** A meeting on the named day still happens.
+The date is a LOCAL calendar date (`TEAM_TIMEZONE` = `America/New_York` in
+`worker/src/stopOn.ts`), and the Worker converts it to an RRULE `UNTIL` at
+**1 ms before local midnight following that day**. That is what makes an evening
+meeting on the named date fall inside the rule while the next week's does not.
+Do not "simplify" the bound to the date's own midnight -- the last meeting would
+silently disappear.
+
+The path is:
+
+| Stage | Code | What happens |
+| --- | --- | --- |
+| Create | `eventCreate.ts` | `stopOn` (`YYYY-MM-DD`) is validated (real date, requires `recurrence`, not before the start date in team-local terms) and appended to the description via `withStopOnLine`. The recurrence rule is NOT given an `end`. |
+| Read | `events.ts` `toCalendarEvent` | `parseStopOnBound` turns the note into an `UNTIL`, and `withUntil` attaches it to the converted RRULE body. `stopOn` is exposed on the `CalendarEvent` so the UI can name the chosen date. |
+| Note removal | `stripStopOnNote` | The `Stop-On:` line is stripped from the description, exactly like a `Cancelled:` note. `src/lib/discord.ts` (`fetchEvents`) ALSO runs both strippers on every event, so a site deploy that lands ahead of a Worker deploy still renders a clean body. |
+| Consumers | `expandRecurrences` / `ics.ts` | Nothing extra -- both already honour `UNTIL`. |
+
+Label accepted: `Stop on` / `Stops on` / `Stop-On` / `Repeat until`, case
+insensitive, `:` `-` or a dash. A bare date with no label is ignored, so prose
+mentioning a date never truncates a series. The LATEST date wins if several are
+written. Impossible dates (Feb 30, month 13) are ignored rather than throwing.
+The year may be omitted; it comes from the event's own start year.
+
+WARNING: `stopOn` is **absent, not null**, on an unbounded event. The archive
+channel stores `canonicalRecord(event)` and diffs it every reconcile, so a
+`stopOn: null` key on every record would rewrite every archived message once
+after deploy. Keep the spread (`...(bounded ? { stopOn } : {})`) and keep
+`renderYaml`'s `typeof event.stopOn === "string"` guard.
+
+WARNING: `withUntil` leaves a rule that ALREADY carries `UNTIL` alone. Discord's
+own `end` is the server's statement about the series, and a description line must
+never extend it.
+
+On the client, the cadence and the bound are two fields: `describeRecurrence`
+always strips rrule's "until ..." tail, and `describeSeriesEnd` supplies the last
+day (from `stopOn`, falling back to the rule's `UNTIL`). The modal joins them on
+the recurrence row -- "Every week on Wednesday until December 9, 2026". Without
+the split the modal read "until December 10" for a series the officer stopped on
+December 9, because the UNTIL instant is the following UTC day by construction.
+
+## Login callback URL length (the 274-character edge limit)
+
+WARNING: **The site's edge returns a plain Apache 403 for any URL longer than 274
+characters**, measured on the FULL absolute URL and independent of path or
+parameter layout (verified against production by bisecting the length). The OAuth
+callback is `https://autoboat.aoe.vt.edu/calendar/?code=...&state=...&iss=...`, so
+an oversized `state` breaks every login with "403 Forbidden" and the SPA never
+boots to handle `?code=`.
+
+The state payload is therefore **compact on purpose**: single-letter keys (`n`,
+`e`, `p`, `r`), a 16-character random nonce instead of a 36-character UUID, and
+the return path stored as an **index into `RETURN_PATH_ALLOWLIST`** rather than
+the path string. That is 118 characters today; the earlier verbose form was 186
+and put the callback at ~296. Do not "clarify" those keys back into words.
+
+`redirectUriFitsCallbackLimit` guards `/manage/auth/url`, so an over-long
+`OAUTH_REDIRECT_URI` is refused with an actionable message instead of sending the
+officer through Discord and dropping them on the edge's error page. It is a
+budget, not a measurement: Discord's code length is undocumented, so it allows 64
+characters where real codes are ~30.
 
 ## Creating events from the website (officers only)
 

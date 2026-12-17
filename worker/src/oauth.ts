@@ -209,6 +209,76 @@ export function redirectUriFor(returnPath: string, registeredUris: readonly stri
 }
 
 /**
+ * Marker that distinguishes an OAuth state from a session token.
+ *
+ * WARNING: The state payload is deliberately COMPACT -- single-letter keys and a
+ * numeric return-path code. The redirect comes back to the site, and the site's
+ * edge rejects any URL longer than 274 characters with a plain Apache **403**
+ * (verified against production by bisecting the URL length; the limit is on the
+ * full absolute URL, independent of path and parameter layout). The old payload
+ * produced a 186-character state, which made the callback ~296 characters and
+ * every login landed on "403 Forbidden" instead of the calendar. Do not
+ * "clarify" these keys back into words without re-measuring: the callback also
+ * carries Discord's 30-odd-character `code` and `&iss=`.
+ */
+const STATE_PURPOSE = "s";
+
+/** Longest absolute URL the site's edge will serve; longer gets a 403. */
+export const MAX_CALLBACK_URL_LENGTH = 274;
+
+/**
+ * A short anti-CSRF nonce: 12 random bytes as base64url (16 characters).
+ *
+ * 96 bits of entropy is far beyond what a 10-minute replay window needs, and
+ * the state has a hard length budget (see `STATE_PURPOSE`), so a 36-character
+ * UUID is wasteful here.
+ */
+function shortNonce(): string {
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** The allowlist index that stands for `returnPath`, so the state stays short. */
+export function returnPathCode(returnPath: string): number {
+    const resolved = resolveReturnPath(returnPath);
+    const index = RETURN_PATH_ALLOWLIST.indexOf(resolved);
+    return index >= 0 ? index : RETURN_PATH_ALLOWLIST.indexOf(DEFAULT_RETURN_PATH);
+}
+
+/**
+ * The allowlist entry a stored code stands for.
+ *
+ * An unknown or out-of-range code falls back to the default rather than
+ * failing: the value is still signature-protected, and the fallback is an
+ * allowlisted page, so there is nothing to protect against here.
+ */
+export function returnPathFromCode(code: unknown): string {
+    if (typeof code !== "number" || !Number.isInteger(code)) return DEFAULT_RETURN_PATH;
+    return RETURN_PATH_ALLOWLIST[code] ?? DEFAULT_RETURN_PATH;
+}
+
+/**
+ * Whether a redirect URI leaves room for the rest of the callback URL.
+ *
+ * WARNING: The site's edge rejects any URL over 274 characters with a plain
+ * Apache 403, measured on the FULL absolute URL. Budgeting here means an
+ * over-long redirect URI is refused by `/manage/auth/url` with an actionable
+ * message instead of sending the officer through Discord and dropping them on
+ * "403 Forbidden". Discord's code length is undocumented, so the allowance is
+ * deliberately generous.
+ */
+export function redirectUriFitsCallbackLimit(redirectUri: string): boolean {
+    const CODE_ALLOWANCE = 64;
+    const STATE_ALLOWANCE = 120;
+    const ISSUER = "&iss=https%3A%2F%2Fdiscord.com";
+    // "?code=" + code + "&state=" + state (~115-118 chars) + "&iss=..."
+    const overhead = 6 + CODE_ALLOWANCE + 7 + STATE_ALLOWANCE + ISSUER.length;
+    return redirectUri.length + overhead <= MAX_CALLBACK_URL_LENGTH;
+}
+
+/**
  * Create a signed `state` value binding an OAuth attempt to a nonce.
  *
  * Without this, an attacker can feed a victim a callback URL carrying the
@@ -234,13 +304,13 @@ export async function createOAuthState(
     now: Date = new Date(),
     returnPath: string = DEFAULT_RETURN_PATH,
 ): Promise<string> {
-    const nonce = crypto.randomUUID();
     const payload: SignedPayload = {
-        n: nonce,
-        exp: Math.floor(now.getTime() / 1000) + OAUTH_STATE_TTL_SECONDS,
-        purpose: "oauth-state",
-        // Allowlisted, so a caller cannot smuggle an arbitrary destination.
-        ret: resolveReturnPath(returnPath),
+        n: shortNonce(),
+        e: Math.floor(now.getTime() / 1000) + OAUTH_STATE_TTL_SECONDS,
+        p: STATE_PURPOSE,
+        // An INDEX into the allowlist, not the path itself. See the length note
+        // on `STATE_PURPOSE`.
+        r: returnPathCode(returnPath),
     };
     return signPayload(secret, payload);
 }
@@ -264,11 +334,13 @@ export async function verifyOAuthStatePayload(
 ): Promise<{ ok: true; returnPath: string } | { ok: false }> {
     const payload = await verifySignedPayload(secret ?? "", state ?? "");
     if (!payload) return { ok: false };
-    if (payload.purpose !== "oauth-state") return { ok: false };
-    const exp = payload.exp;
+    if (payload.p !== STATE_PURPOSE) return { ok: false };
+    const exp = payload.e;
     if (typeof exp !== "number" || !Number.isFinite(exp)) return { ok: false };
     if (exp * 1000 <= now.getTime()) return { ok: false };
-    return { ok: true, returnPath: resolveReturnPath(payload.ret) };
+    // Re-allowlisted from the code, so a token signed under an older or wider
+    // allowlist still cannot name a destination this version would refuse.
+    return { ok: true, returnPath: returnPathFromCode(payload.r) };
 }
 
 /** Whether a returned `state` value is valid. */

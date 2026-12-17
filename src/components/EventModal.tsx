@@ -1,7 +1,14 @@
 import { Ban, CalendarDays, ExternalLink, Loader2, MapPin, Repeat, Trash2, X } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
-import { describeRecurrence, type ExpandedOccurrence, isLocationUrl } from "../lib/discord";
-import { deleteEvent, loadSession, ManageError, type ManageSession } from "../lib/eventManage";
+import { describeRecurrence, describeSeriesEnd, type ExpandedOccurrence, isLocationUrl } from "../lib/discord";
+import {
+    clearSession,
+    deleteEvent,
+    loadSession,
+    ManageError,
+    type ManageSession,
+    subscribeSession,
+} from "../lib/eventManage";
 import EventMap from "./EventMap";
 
 interface EventModalProps {
@@ -40,17 +47,21 @@ function renderDiscordMarkdown(text: string): React.ReactNode[] {
 export default function EventModal({ occurrence, onClose, onDeleted }: EventModalProps) {
     const closeBtnRef = useRef<HTMLButtonElement>(null);
     const lastActiveRef = useRef<HTMLElement | null>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+    const lastOccurrenceRef = useRef<ExpandedOccurrence | null>(occurrence);
+    if (occurrence) lastOccurrenceRef.current = occurrence;
     const [isOpen, setIsOpen] = useState(false);
     const [mounted, setMounted] = useState(false);
 
     /**
      * The signed-in officer, or null.
      *
-     * Read once on mount rather than threaded down from the page: the session
-     * is only needed by this control, and a page-level prop would make every
-     * calendar render depend on the management module.
+     * Kept synchronized with sibling controls via `subscribeSession` so signing
+     * in, signing out, or hitting a 401 updates the delete control immediately.
      */
-    const [session] = useState<ManageSession | null>(() => loadSession());
+    const [session, setSession] = useState<ManageSession | null>(() => loadSession());
+    useEffect(() => subscribeSession(() => setSession(loadSession())), []);
     /** The confirmation step. Deleting is irreversible, so it takes two clicks. */
     const [confirming, setConfirming] = useState(false);
     const [deleting, setDeleting] = useState(false);
@@ -76,19 +87,23 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
         }
         setIsOpen(false);
         if (mounted) {
-            const t = setTimeout(() => setMounted(false), 200);
+            const t = setTimeout(() => {
+                setMounted(false);
+                lastOccurrenceRef.current = null;
+            }, 200);
             return () => clearTimeout(t);
         }
     }, [occurrence, mounted]);
 
+    const openKey = occurrence ? `${occurrence.event.id}:${occurrence.start.getTime()}` : null;
     useEffect(() => {
-        if (!occurrence) return;
+        if (!openKey) return;
 
         lastActiveRef.current = document.activeElement as HTMLElement | null;
         closeBtnRef.current?.focus();
 
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
+            if (e.key === "Escape") onCloseRef.current();
         };
         document.addEventListener("keydown", handleKey);
 
@@ -96,17 +111,23 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
             document.removeEventListener("keydown", handleKey);
             lastActiveRef.current?.focus?.();
         };
-    }, [occurrence, onClose]);
+    }, [openKey]);
 
-    if (!mounted || !occurrence) return null;
+    const activeOccurrence = occurrence ?? lastOccurrenceRef.current;
+    if (!mounted || !activeOccurrence) return null;
 
-    const { event, start } = occurrence;
+    const { event, start } = activeOccurrence;
     const recurrence = describeRecurrence(event);
+    // The end date finishes the cadence line ("Every week on Sunday until
+    // December 9, 2026"). It stays on the recurrence row rather than the date
+    // row so the first line is just when the NEXT meeting is, and the second
+    // answers how long the series runs.
+    const seriesEnd = describeSeriesEnd(event);
     // Two independent notions of cancelled: this occurrence alone (from the
     // description's `Cancelled:` note) vs. the whole series (Discord status).
     // Both deserve a notice so the modal never shows a cancelled meeting as
     // if it were still on.
-    const isCancelled = occurrence.isCancelled || event.status === "canceled";
+    const isCancelled = activeOccurrence.isCancelled || event.status === "canceled";
     const cancelLabel = event.status === "canceled" ? "This event was cancelled" : "This occurrence was cancelled";
 
     const handleBackdropClick = (e: MouseEvent<HTMLDivElement>) => {
@@ -122,6 +143,10 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
             onDeleted?.();
             onClose();
         } catch (err) {
+            if (err instanceof ManageError && err.status === 401) {
+                clearSession();
+                setSession(null);
+            }
             setDeleting(false);
             setConfirming(false);
             setDeleteError(
@@ -170,7 +195,16 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
                         {recurrence && (
                             <span className="event-modal__meta-row">
                                 <Repeat size={15} className="event-modal__meta-icon" aria-hidden="true" />
-                                {recurrence}
+                                {/* Cadence and series end are ONE flex item. As
+                                    siblings of the row they were blockified by
+                                    flex and picked up its 0.5rem gap on top of
+                                    the leading space, which rendered as a
+                                    double gap ("Every week on Wednesday  until
+                                    December 9, 2026"). */}
+                                <span className="event-modal__recurrence">
+                                    {recurrence}
+                                    {seriesEnd && <span className="event-modal__until"> until {seriesEnd}</span>}
+                                </span>
                             </span>
                         )}
                         <span className="event-modal__meta-row">

@@ -118,7 +118,7 @@ export function validateGalleryUpload(input: GalleryUploadInput): UploadValidati
     // generic branch below would otherwise swallow it.
     if (isHeicType(mimeType)) return { ok: false, error: HEIC_REJECTION };
 
-    if (!isSupportedImage(mimeType)) {
+    if (mimeType && mimeType !== "application/octet-stream" && !isSupportedImage(mimeType)) {
         return { ok: false, error: `Unsupported image type. Use one of: ${ALLOWED_DESCRIPTION}.` };
     }
 

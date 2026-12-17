@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -140,7 +141,6 @@ describe("docs path manifest", () => {
     const DOCS_DOCS_DIR = resolve(ROOT, "../documentation/docs");
     const manifestMatchesDocs = existsSync(DOCS_DOCS_DIR) ? it : it.skip;
     manifestMatchesDocs("matches the pages in the docs repo", () => {
-        const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
         // Run the generator against a temp output and compare, rather than
         // re-implementing its URL mapping here -- two implementations would
         // drift in exactly the way this test is meant to catch.

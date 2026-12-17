@@ -3,6 +3,7 @@ import {
     DISCORD_GUILD_ID,
     DiscordError,
     describeRecurrence,
+    describeSeriesEnd,
     discordEventUrl,
     EVENTS_ICS_URL,
     EVENTS_URL,
@@ -234,6 +235,32 @@ describe("discord events client", () => {
             expect(result.map((e) => e.name)).toEqual(["Legacy"]);
         });
 
+        it("drops events with non-string location, description, or stopOn", async () => {
+            mockFetchOnce([
+                sampleEvent({
+                    id: "1",
+                    name: "Bad location",
+                    start: "2026-10-01T19:00:00Z",
+                    location: 123 as unknown as string,
+                }),
+                sampleEvent({
+                    id: "2",
+                    name: "Bad description",
+                    start: "2026-10-01T19:00:00Z",
+                    description: { text: "nope" } as unknown as string,
+                }),
+                sampleEvent({
+                    id: "3",
+                    name: "Bad stopOn",
+                    start: "2026-10-01T19:00:00Z",
+                    stopOn: 20261209 as unknown as string,
+                }),
+                sampleEvent({ id: "4", name: "Valid", start: "2026-10-02T19:00:00Z" }),
+            ]);
+            const result = await fetchEvents();
+            expect(result.map((e) => e.name)).toEqual(["Valid"]);
+        });
+
         it("derives isRecurring from the rule when the two disagree", async () => {
             // The two fields are redundant; trusting the flag over the rule
             // lets a chip render as recurring while its occurrences collapse
@@ -342,6 +369,75 @@ describe("discord events client", () => {
         });
     });
 
+    describe("fetchEvents description cleanup", () => {
+        /** A Worker payload carrying the raw in-description conventions. */
+        function payload(description: string, location: string | null = null) {
+            return [
+                {
+                    id: "1",
+                    name: "Electrical Team Meeting",
+                    description,
+                    start: "2026-12-13T16:00:00.000Z",
+                    end: null,
+                    status: "scheduled",
+                    location,
+                    userCount: 1,
+                    isRecurring: true,
+                    image: null,
+                    recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU",
+                    cancelledDates: [],
+                    channelId: "1550592668105441300",
+                },
+            ];
+        }
+
+        it("strips a Stop-On line an older Worker still sends through", async () => {
+            // This is the exact shape production served: the convention reached
+            // the modal body verbatim because the site deployed ahead of the
+            // Worker. The page must be correct against either version.
+            global.fetch = jest.fn(async () => ({
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () =>
+                    payload(
+                        "Location: **Ware Lab**\nStop-On: 2026-12-09\n\nBring your computers and get your Ware Lab badges.",
+                    ),
+            })) as unknown as typeof fetch;
+
+            const [event] = await fetchEvents();
+            expect(event?.description).toBe("Bring your computers and get your Ware Lab badges.");
+            expect(event?.description).not.toContain("Stop-On");
+        });
+
+        it("strips a Cancelled line even when the event already has a location", async () => {
+            // The old code only cleaned the description when `location` was
+            // null, so a Worker-supplied location skipped the cleanup entirely.
+            global.fetch = jest.fn(async () => ({
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () => payload("Agenda: budget\nCancelled: October 11th 2026", "Lavery 335"),
+            })) as unknown as typeof fetch;
+
+            const [event] = await fetchEvents();
+            expect(event?.description).toBe("Agenda: budget");
+            expect(event?.location).toBe("Lavery 335");
+        });
+
+        it("is a no-op once the Worker has already stripped the notes", async () => {
+            global.fetch = jest.fn(async () => ({
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () => payload("Standing sync.", "Lavery 335"),
+            })) as unknown as typeof fetch;
+
+            const [event] = await fetchEvents();
+            expect(event?.description).toBe("Standing sync.");
+        });
+    });
+
     describe("extractLocationFromDescription", () => {
         it("returns nulls for a null or empty description", () => {
             expect(extractLocationFromDescription(null)).toEqual({ location: null, description: null });
@@ -396,7 +492,7 @@ Pulaski County High School is coming to tour the Ware Lab and we need a few volu
             });
         });
 
-        it.each([
+        it.each<[string, string?]>([
             // Bolded emphasis.
             ["This event is completely optional."],
             ["This event is completely optional.", "Pulaski County High School is coming to tour."],
@@ -407,8 +503,8 @@ Pulaski County High School is coming to tour the Ware Lab and we need a few volu
             ["Lavery Hall 335"],
             ["Newman Library"],
             ["1830 Alumni Mall"],
-        ])("treats unlabeled bold %j as having no location", (span) => {
-            const desc = `**${span}**\n\nCome help out.`;
+        ])("treats unlabeled bold %j as having no location", (span, body = "Come help out.") => {
+            const desc = `**${span}**\n\n${body}`;
             const result = extractLocationFromDescription(desc);
             expect(result.location).toBeNull();
             expect(result.description).toBe(desc);
@@ -753,6 +849,40 @@ Pulaski County High School is coming to tour the Ware Lab and we need a few volu
 
         it("handles a bare frequency with no BYDAY", () => {
             expect(describeRecurrence(recurring("FREQ=WEEKLY"))).toBe("Every week");
+        });
+
+        it("describes the cadence without an end date", () => {
+            // The bound has its own home: `describeSeriesEnd` feeds the modal's
+            // DATE row, and leaving rrule's UTC tail here would contradict it
+            // ("until December 10" next to "until December 9").
+            const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+            event.stopOn = "2026-12-09";
+            expect(describeRecurrence(event)).toBe("Every week on Wednesday");
+        });
+
+        it("drops a hand-written UNTIL from the cadence line too", () => {
+            const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+            expect(describeRecurrence(event)).toBe("Every week on Wednesday");
+        });
+
+        describe("describeSeriesEnd", () => {
+            it("prefers the stop-on note, which is the inclusive local date", () => {
+                // UNTIL is the instant local midnight AFTER Dec 9, so deriving
+                // the date from it would claim a day the officer did not pick.
+                const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+                event.stopOn = "2026-12-09";
+                expect(describeSeriesEnd(event)).toBe("December 9, 2026");
+            });
+
+            it("falls back to a rule bounded some other way", () => {
+                const event = recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z");
+                expect(describeSeriesEnd(event)).toBe("December 10, 2026");
+            });
+
+            it("returns null for an unbounded or one-off event", () => {
+                expect(describeSeriesEnd(recurring("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE"))).toBeNull();
+                expect(describeSeriesEnd(recurring(null, false))).toBeNull();
+            });
         });
 
         it("capitalizes only the first letter", () => {

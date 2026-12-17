@@ -121,7 +121,18 @@ export function canonicalRecord(event: CalendarEvent): string {
 
 /** Quote a YAML scalar so no reader (or future parser) can misread its type. */
 function yamlString(value: string): string {
-    return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    const escaped = value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, "\\r")
+        .replace(/\n/g, "\\n")
+        .replace(/```/g, "\\u0060\\u0060\\u0060");
+    return `"${escaped}"`;
+}
+
+/** Neutralize line breaks and triple backticks in the display summary line. */
+function sanitizeSummaryText(value: string): string {
+    return value.replace(/[\r\n]+/g, " ").replace(/```/g, "\\`\\`\\`");
 }
 
 /** The display-only YAML block. Readable, never parsed back. */
@@ -143,6 +154,10 @@ export function renderYaml(event: CalendarEvent): string {
         lines.push("cancelledDates:");
         for (const date of event.cancelledDates) lines.push(`  - ${yamlString(date)}`);
     }
+    // Display-only, and only when a bound exists: an unbounded event has no
+    // such property (see the note on `CalendarEvent.stopOn`), and a legacy
+    // archived record has no such property either.
+    if (typeof event.stopOn === "string") lines.push(`stopOn: ${yamlString(event.stopOn)}`);
     return lines.join("\n");
 }
 
@@ -178,7 +193,7 @@ export function renderArchiveMessage(event: CalendarEvent): ArchiveMessagePayloa
     const record = escapeFenceBreakers(canonicalRecord(event));
     return {
         content: [
-            `${ARCHIVE_MARKER}\n**${event.name}** | starts ${event.start}`,
+            `${ARCHIVE_MARKER}\n**${sanitizeSummaryText(event.name)}** | starts ${sanitizeSummaryText(event.start)}`,
             "```yaml",
             renderYaml(event),
             "```",
@@ -206,11 +221,27 @@ export function payloadFits(payload: ArchiveMessagePayload): boolean {
     return payload.embeds.every((embed) => embed.description.length <= MAX_EMBED_DESCRIPTION);
 }
 
-/** Pull the contents of the first fence with the given language tag. */
-function extractFencedBlock(description: string, language: string): string | null {
-    const pattern = new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\`\`\``);
-    const match = pattern.exec(description);
-    return match?.[1] ?? null;
+/**
+ * Pull the JSON record fence from a message body or embed description.
+ *
+ * Uses the LAST ```json fence (and after any ```yaml block when present) so a
+ * crafted event name or location in the display section cannot spoof the record
+ * ahead of the real JSON block.
+ */
+function extractJsonRecord(description: string): string | null {
+    const yamlStart = description.indexOf("```yaml\n");
+    let searchFrom = 0;
+    if (yamlStart !== -1) {
+        const yamlEnd = description.indexOf("```", yamlStart + "```yaml\n".length);
+        if (yamlEnd !== -1) searchFrom = yamlEnd + 3;
+    }
+    const scoped = description.slice(searchFrom);
+    const pattern = /```json\n([\s\S]*?)```/g;
+    let last: string | null = null;
+    for (const match of scoped.matchAll(pattern)) {
+        if (match[1] !== undefined) last = match[1];
+    }
+    return last;
 }
 
 /**
@@ -251,7 +282,7 @@ export function parseArchiveMessage(message: ArchiveDiscordMessage): ArchivedEve
     if (typeof description === "string") sources.push(description);
     let record: string | null = null;
     for (const source of sources) {
-        record = extractFencedBlock(source, "json");
+        record = extractJsonRecord(source);
         if (record !== null) break;
     }
     if (record === null) return null;

@@ -8,20 +8,22 @@
  * Outlook.
  *
  * Routes:
- *   GET /events            -- normalized JSON, PUBLIC events only.
- *   GET /calendar.ics      -- the same public events as an iCalendar feed.
- *   GET /officers/events   -- JSON including officer-only events.
- *   GET /officers/calendar.ics -- the same broader set as a feed.
- *   GET /audiences         -- diagnostics: the configured officer channel,
- *                             plus every channel/category the Worker sees.
+ *   GET /events                  -- normalized JSON, PUBLIC events only.
+ *   GET /calendar.ics            -- the same public events as an iCalendar feed.
+ *   GET /officers/events         -- JSON including officer-only events.
+ *   GET /officers/calendar.ics   -- the same broader set as a feed.
+ *   GET /audiences               -- diagnostics: the configured officer channel,
+ *                                   plus every channel/category the Worker sees.
+ *   (Plus /archive/health, /telemetry/metrics, /gallery*, and /manage/* routes;
+ *   see ROUTES below.)
  *
  * Audience gating (see audience.ts): the team restricts an event inside
  * Discord by hosting it in a voice channel only the intended audience can
- * see. The event's audience is therefore the audience of that channel's
- * PARENT CATEGORY. The public routes serve `audience: "public"` events only;
- * the `/officers` routes serve everything. Because the bot can see every
- * channel, the Worker must filter explicitly -- Discord's own permissions do
- * not apply to it.
+ * see. The event's audience is therefore decided by comparing its channel_id
+ * against OFFICERS_CHANNEL_ID. The public routes serve `audience: "public"`
+ * events only; the `/officers` routes serve everything. Because the bot can
+ * see every channel, the Worker must filter explicitly -- Discord's own
+ * permissions do not apply to it.
  *
  * The officer routes are intentionally NOT secret. They are unguessable
  * addresses, not protected ones: anyone with the URL can read them. This was
@@ -117,7 +119,13 @@ import {
     listCategories,
     listChannels,
 } from "./audience";
-import { GUILD_SCHEDULED_EVENT_DELETE, newestSnowflake, pageReachedWatermark, parseDeletedEventEntries } from "./audit";
+import {
+    compareSnowflakes,
+    GUILD_SCHEDULED_EVENT_DELETE,
+    newestSnowflake,
+    pageReachedWatermark,
+    parseDeletedEventEntries,
+} from "./audit";
 import { validateCreateEvent } from "./eventCreate";
 import { type CalendarEvent, type DiscordGuildScheduledEvent, normalizeEvents, publicEvents } from "./events";
 import { driveTileKey, hiddenEntries, renderableEntries } from "./gallery";
@@ -142,6 +150,7 @@ import {
     parseRedirectUris,
     parseTokenResponse,
     parseUser,
+    redirectUriFitsCallbackLimit,
     redirectUriFor,
     resolveReturnPath,
     verifyOAuthStatePayload,
@@ -539,8 +548,11 @@ async function fetchDeletedEventIds(
             nextWatermark = newestSnowflake(snowflakes, nextWatermark);
             if (pageReachedWatermark(snowflakes, watermark)) break;
 
+            const rawEntries = (data as { audit_log_entries?: unknown } | null | undefined)?.audit_log_entries;
+            if (!Array.isArray(rawEntries) || rawEntries.length < AUDIT_PAGE_SIZE) break;
+
             // Newest-first: step past the OLDEST entry on this page.
-            const oldest = snowflakes.filter((s): s is string => s !== null).sort((a, b) => Number(a) - Number(b))[0];
+            const oldest = snowflakes.filter((s): s is string => s !== null).sort(compareSnowflakes)[0];
             if (oldest === undefined || oldest === cursor) break;
             cursor = oldest;
         }
@@ -657,9 +669,19 @@ async function loadEvents(
     // `cacheTtl` still lets Cloudflare's edge cache the read for the cache TTL
     // so a burst of requests doesn't all pass through to KV.
     const cached = await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json", cacheTtl: ttlSeconds });
-    const entry = parseCacheEntry(cached);
+    let entry = parseCacheEntry(cached);
     if (entry !== null && isFresh(entry, now, ttlSeconds * 1000)) {
         return { events: entry.events, cache: "HIT" };
+    }
+    if (entry !== null) {
+        // KV `put()` does not purge PoP edge caches held by `cacheTtl`. Check
+        // KV directly once on a stale read so another PoP's recent refresh is
+        // observed without hammering Discord or amplifying KV writes.
+        const uncached = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
+        if (uncached !== null && isFresh(uncached, now, ttlSeconds * 1000)) {
+            return { events: uncached.events, cache: "HIT" };
+        }
+        if (uncached !== null) entry = uncached;
     }
 
     const raw = await fetchDiscordEvents(env);
@@ -720,6 +742,7 @@ async function loadEvents(
                         retentionMs,
                         ttlSeconds,
                         reconciled.result.messageIds,
+                        archiveId,
                     );
                 }
                 return { events: reconciled.events, cache: "MISS" };
@@ -752,8 +775,25 @@ async function loadEvents(
     // start costs history, which a cache-shape change should not compound.
     const events = mergeArchive(entry?.events ?? [], fresh, now, retentionMs, deletedIds);
 
-    if (configured) writeEventsCache(env, ctx, now, events, retentionMs, ttlSeconds);
+    if (configured) {
+        writeEventsCache(env, ctx, now, events, retentionMs, ttlSeconds, entry?.messageIds, entry?.messageIdsChannelId);
+    }
     return { events, cache: "MISS" };
+}
+
+/**
+ * Compute KV put options for `EVENTS_KV_KEY`.
+ *
+ * WARNING: The key must NOT expire while the archive is unbounded, or the whole
+ * history disappears silently when the TTL lapses. So `expirationTtl` is
+ * omitted at `KEEP_FOREVER_MS` and only set when `RETENTION_DAYS` is active.
+ */
+function kvPutOptions(retentionMs: number, ttlSeconds: number): { expirationTtl: number } | undefined {
+    return Number.isFinite(retentionMs)
+        ? {
+              expirationTtl: Math.min(KV_MAX_TTL_SECONDS, Math.max(ttlSeconds * 2, Math.ceil(retentionMs / 1000))),
+          }
+        : undefined;
 }
 
 /**
@@ -781,19 +821,7 @@ function writeEventsCache(
     messageIdsChannelId?: string,
 ): void {
     const next: EventsCacheEntry = { fetchedAt: now.getTime(), events, messageIds, messageIdsChannelId };
-    // WARNING: The key must NOT expire while the archive is unbounded, or the
-    // whole history (and the point of retention) disappears silently when
-    // the TTL lapses -- the next request would see no stored events and
-    // only archive what Discord still reports. So `expirationTtl` is
-    // omitted entirely at KEEP_FOREVER_MS, which is KV's "no expiry". It is
-    // only set when an explicit window was configured, where it is floored
-    // at 2x the cache TTL (never below freshness) and capped at KV's max.
-    const options = Number.isFinite(retentionMs)
-        ? {
-              expirationTtl: Math.min(KV_MAX_TTL_SECONDS, Math.max(ttlSeconds * 2, Math.ceil(retentionMs / 1000))),
-          }
-        : undefined;
-    ctx.waitUntil(env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(next), options));
+    ctx.waitUntil(env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(next), kvPutOptions(retentionMs, ttlSeconds)));
 }
 
 /**
@@ -889,9 +917,10 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
     const deleted = await fetchDeletedEventIds(env, status.auditWatermark);
     const deletedIds = deleted?.ids ?? new Set<string>();
     const retentionMs = parseRetentionMs(env);
+    const ttlSeconds = parseTtlSeconds(env);
+    const putOptions = kvPutOptions(retentionMs, ttlSeconds);
 
-    const cached = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
-    const stored = cached?.events ?? [];
+    const stored = existingEntry?.events ?? [];
 
     const reconciled = await reconcileArchiveChannel({
         token: env.DISCORD_BOT_TOKEN,
@@ -906,7 +935,7 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
         missingSince: status.missingSince,
         // Proves an event is archived even when the channel read cannot see it,
         // which is what stops a reconcile re-posting the whole archive.
-        knownMessageIds: messageIdsForChannel(cached, channelId),
+        knownMessageIds: messageIdsForChannel(existingEntry, channelId),
     });
 
     if (!reconciled.ok) {
@@ -918,9 +947,10 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
             JSON.stringify({
                 fetchedAt: now.getTime(),
                 events: reconciled.events,
-                messageIds: messageIdsForChannel(cached, channelId),
+                messageIds: messageIdsForChannel(existingEntry, channelId),
                 messageIdsChannelId: channelId,
             }),
+            putOptions,
         );
         return { skipped: reconciled.detail, result: null };
     }
@@ -934,6 +964,7 @@ async function reconcileEventsArchive(env: Env): Promise<ReconcileOutcome> {
             // Scoped: these ids are meaningless for any other channel.
             messageIdsChannelId: channelId,
         }),
+        putOptions,
     );
     if (reconciled.usedKnownIds) {
         // The read could not see the messages, so it was seeded from recorded
@@ -1348,13 +1379,8 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
     }
     const deleted = await fetchDeletedEventIds(env, status.auditWatermark);
     const cached = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
-    const desired = mergeArchive(
-        cached?.events ?? [],
-        live,
-        now,
-        parseRetentionMs(env),
-        deleted?.ids ?? new Set<string>(),
-    );
+    const retentionMs = parseRetentionMs(env);
+    const desired = mergeArchive(cached?.events ?? [], live, now, retentionMs, deleted?.ids ?? new Set<string>());
 
     // 2. Post whatever is missing, then 3. read back and compare exactly.
     const read = await readArchiveChannel(env.DISCORD_BOT_TOKEN, channelId);
@@ -1442,6 +1468,7 @@ async function handleArchiveSeed(env: Env, request: Request): Promise<Response> 
             messageIds: seeded.messageIds,
             messageIdsChannelId: channelId,
         }),
+        kvPutOptions(retentionMs, parseTtlSeconds(env)),
     );
 
     return managementJson(
@@ -1474,7 +1501,11 @@ async function handleArchiveReconcile(env: Env, request: Request): Promise<Respo
 
     const outcome = await reconcileEventsArchive(env);
     if (outcome.skipped !== null) {
-        return managementJson({ reconciled: false, reason: outcome.skipped }, { status: 409 }, env);
+        return managementJson(
+            { reconciled: false, reason: outcome.skipped, error: outcome.skipped },
+            { status: 409 },
+            env,
+        );
     }
     return managementJson({ reconciled: true, ...outcome.result }, { status: 200 }, env);
 }
@@ -1498,9 +1529,6 @@ function handlePreflight(env: Env): Response {
  */
 function managementCorsHeaders(env: Env): HeadersInit {
     const headers: Record<string, string> = {
-        // PATCH is here for the gallery's hide/restore route. A method missing
-        // from this list fails at the PREFLIGHT with a generic network error,
-        // not a 405, so it reads as "the server is down".
         // PATCH is here for the gallery's hide/restore route, and PUT for setting
         // the display order. A method missing from this list fails at the
         // PREFLIGHT with a generic network error, not a 405, so it reads as
@@ -1614,6 +1642,18 @@ async function handleAuthUrl(env: Env, url: URL): Promise<Response> {
         parseRedirectUris(env.OAUTH_REDIRECT_URI),
         env.OAUTH_REDIRECT_URI as string,
     );
+    // WARNING: A redirect URI too long for the site's edge would send the user
+    // through Discord and then drop them on a bare Apache "403 Forbidden" with
+    // no explanation (the edge rejects any URL over 274 characters). Refuse
+    // here, where the message is actionable, instead of after the round trip.
+    if (!redirectUriFitsCallbackLimit(redirectUri)) {
+        return managementError(
+            env,
+            503,
+            `The login redirect URI is too long for the site's host: ${redirectUri}. ` +
+                "Shorten it in OAUTH_REDIRECT_URI (the site's edge rejects URLs over 274 characters).",
+        );
+    }
     const state = await createOAuthState(secret, new Date(), returnPath);
     return managementJson(
         {
@@ -1706,6 +1746,8 @@ async function handleAuthCallback(env: Env, request: Request): Promise<Response>
     });
 
     let tokenData: unknown;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DISCORD_UPSTREAM_TIMEOUT_MS);
     try {
         const res = await fetch(DISCORD_TOKEN_URL, {
             method: "POST",
@@ -1718,11 +1760,14 @@ async function handleAuthCallback(env: Env, request: Request): Promise<Response>
                 Accept: "application/json",
             },
             body: form.toString(),
+            signal: controller.signal,
         });
         if (!res.ok) return managementError(env, 401, "Discord rejected the login. Please try again.");
         tokenData = await res.json();
     } catch {
         return managementError(env, 502, "Could not reach Discord. Please try again.");
+    } finally {
+        clearTimeout(timer);
     }
 
     const token = parseTokenResponse(tokenData);
@@ -1911,9 +1956,9 @@ async function handleCreateEvent(env: Env, ctx: ExecutionContext, request: Reque
         validated.value.body,
     );
     if (!created.ok) {
-        // Discord 4xx are the caller's fault (bad field values); 5xx/502 are
+        // Discord 4xx are the caller's fault (bad field values); 5xx are
         // ours to report as an upstream failure.
-        const status = created.status === 502 ? 502 : created.status === 429 ? 429 : 400;
+        const status = created.status >= 500 ? 502 : created.status === 429 ? 429 : 400;
         return managementError(env, status, created.detail);
     }
 
@@ -1937,8 +1982,21 @@ async function handleCreateEvent(env: Env, ctx: ExecutionContext, request: Reque
                 // Discord, which includes this event.
                 if (entry === null) return;
                 const now = new Date();
-                const events = mergeArchive(entry.events, [normalized], now, parseRetentionMs(env));
-                await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: now.getTime(), events }));
+                const retentionMs = parseRetentionMs(env);
+                const events = mergeArchive(entry.events, [normalized], now, retentionMs);
+                const nextEntry: EventsCacheEntry = {
+                    fetchedAt: now.getTime(),
+                    events,
+                    ...(entry.messageIds !== undefined ? { messageIds: entry.messageIds } : {}),
+                    ...(entry.messageIdsChannelId !== undefined
+                        ? { messageIdsChannelId: entry.messageIdsChannelId }
+                        : {}),
+                };
+                await env.EVENTS_KV.put(
+                    EVENTS_KV_KEY,
+                    JSON.stringify(nextEntry),
+                    kvPutOptions(retentionMs, parseTtlSeconds(env)),
+                );
             })().catch(() => {
                 // A failed warm write is not worth failing the request over --
                 // the event exists in Discord and the next poll will pick it
@@ -2034,7 +2092,7 @@ async function handleDeleteEvent(
 
     const deleted = await discordDeleteAsBot(env, `/guilds/${env.DISCORD_GUILD_ID}/scheduled-events/${eventId}`);
     if (!deleted.ok) {
-        const status = deleted.status === 502 ? 502 : deleted.status === 429 ? 429 : deleted.status === 404 ? 404 : 400;
+        const status = deleted.status >= 500 ? 502 : deleted.status === 429 ? 429 : deleted.status === 404 ? 404 : 400;
         return managementError(env, status, deleted.detail);
     }
 
@@ -2053,7 +2111,17 @@ async function handleDeleteEvent(
             // Nothing changed means the event was not in the archive (already
             // gone, or never fetched). Skip the write rather than burn budget.
             if (remaining.length === entry.events.length) return;
-            await env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify({ fetchedAt: entry.fetchedAt, events: remaining }));
+            const nextEntry: EventsCacheEntry = {
+                fetchedAt: entry.fetchedAt,
+                events: remaining,
+                ...(entry.messageIds !== undefined ? { messageIds: entry.messageIds } : {}),
+                ...(entry.messageIdsChannelId !== undefined ? { messageIdsChannelId: entry.messageIdsChannelId } : {}),
+            };
+            await env.EVENTS_KV.put(
+                EVENTS_KV_KEY,
+                JSON.stringify(nextEntry),
+                kvPutOptions(parseRetentionMs(env), parseTtlSeconds(env)),
+            );
         })().catch(() => {
             // The delete itself succeeded; the next refresh reconciles.
         }),
@@ -2124,14 +2192,6 @@ async function handleGetGalleryManifest(env: Env, ctx: ExecutionContext, now: Da
 }
 
 /**
- * KV key holding the reduced metrics payload.
- *
- * A single key, not one per series: the payload is derived in one pass from one
- * upstream document, so splitting it would make partial writes possible.
- */
-const METRICS_CACHE_KEY = "telemetry:metrics:v1";
-
-/**
  * How long a successful metrics payload stays fresh, in seconds.
  *
  * Deliberately short relative to `CACHE_TTL_SECONDS` (the calendar's 180 s).
@@ -2139,13 +2199,16 @@ const METRICS_CACHE_KEY = "telemetry:metrics:v1";
  * frequent fetch -- and the upstream scrape interval is 60 s, so anything longer
  * than that is invisible anyway.
  *
- * WARNING: Workers KV allows 1,000 WRITES/day on the free tier. At 15 s a cold
- * cache writes ~5,760 times/day, which is OVER the budget whenever traffic is
- * continuous. Two things keep it safe here: the panel is only fetched while
- * someone has the page open (not a cron), and a KV write is skipped whenever the
- * previous payload is still fresh. If this page ever becomes high-traffic, raise
- * this to 60 s (which matches the scrape interval and costs nothing in accuracy)
- * or move the cache to the Cache API, which has no write budget.
+ * WARNING: Workers KV allows 1,000 WRITES/day on the free tier, and the events
+ * cache + gallery cron + archive cron already use ~960/day. Writing metrics to
+ * KV every 15 s while `/metrics` is open would burn through the remaining ~40/day
+ * headroom in ~10 minutes and break calendar writes. And `caches.default` has no
+ * effect on `*.workers.dev` deployments.
+ *
+ * An in-isolate Map (keyed by upstream base URL) costs 0 KV writes/day and
+ * holds only public, unauthenticated JSON (no user data or I/O handles), while
+ * `Cache-Control: public, max-age=15` handles browser and custom-domain edge
+ * caching.
  */
 const METRICS_CACHE_TTL_SECONDS = 15;
 
@@ -2158,37 +2221,43 @@ const DEFAULT_TELEMETRY_URL = "https://vt-autoboat-telemetry.uk";
 /** How long to wait for the telemetry server before giving up. */
 const TELEMETRY_UPSTREAM_TIMEOUT_MS = 5_000;
 
-/** The shape stored in KV, so a stale entry can be aged out on read. */
+/** The shape stored per isolate, so a stale entry ages out on read. */
 interface MetricsCacheEntry {
     storedAt: number;
     payload: MetricsPayload;
 }
 
-/**
- * Read a fresh metrics payload from KV, or `null` when absent/stale/unreadable.
- *
- * Every failure path returns `null` rather than throwing: the cache is an
- * optimization, and a KV blip must not break the panel.
- */
-async function readMetricsCache(env: Env, now: Date): Promise<MetricsPayload | null> {
-    try {
-        const raw = await env.EVENTS_KV.get(METRICS_CACHE_KEY);
-        if (!raw) return null;
+const metricsCache = new Map<string, MetricsCacheEntry>();
 
-        const entry = JSON.parse(raw) as MetricsCacheEntry;
-        if (typeof entry?.storedAt !== "number" || !entry.payload?.ok) return null;
-        if (now.getTime() - entry.storedAt > METRICS_CACHE_TTL_SECONDS * 1_000) return null;
-
-        return entry.payload;
-    } catch {
-        return null;
-    }
+/** Drop cached metrics payloads. Used by tests to isolate runs. */
+export function clearMetricsCache(): void {
+    metricsCache.clear();
 }
 
-/** Persist a successful payload. Failures are the caller's to ignore. */
-async function writeMetricsCache(env: Env, payload: MetricsPayload): Promise<void> {
-    const entry: MetricsCacheEntry = { storedAt: Date.now(), payload };
-    await env.EVENTS_KV.put(METRICS_CACHE_KEY, JSON.stringify(entry));
+function telemetryBaseUrl(env: Env): string {
+    return (env.TELEMETRY_URL || DEFAULT_TELEMETRY_URL).replace(/\/+$/, "");
+}
+
+/**
+ * Read a fresh metrics payload from the isolate cache, or `null` when
+ * absent/stale.
+ */
+function readMetricsCache(base: string, now: Date): MetricsPayload | null {
+    const entry = metricsCache.get(base);
+    if (!entry?.payload.ok) return null;
+    if (now.getTime() - entry.storedAt >= METRICS_CACHE_TTL_SECONDS * 1_000) {
+        metricsCache.delete(base);
+        return null;
+    }
+    return entry.payload;
+}
+
+/** Store a successful payload in the isolate cache, keyed by upstream URL. */
+function writeMetricsCache(base: string, now: Date, payload: MetricsPayload): void {
+    if (metricsCache.size >= 16 && !metricsCache.has(base)) {
+        metricsCache.clear();
+    }
+    metricsCache.set(base, { storedAt: now.getTime(), payload });
 }
 
 /**
@@ -2198,9 +2267,7 @@ async function writeMetricsCache(env: Env, payload: MetricsPayload): Promise<voi
  * `unavailablePayload` (see `handleGetTelemetryMetrics` for why this route
  * degrades instead of erroring).
  */
-async function fetchTelemetryMetrics(env: Env, now: Date): Promise<MetricsPayload> {
-    const base = (env.TELEMETRY_URL || DEFAULT_TELEMETRY_URL).replace(/\/+$/, "");
-
+async function fetchTelemetryMetrics(base: string, now: Date): Promise<MetricsPayload> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TELEMETRY_UPSTREAM_TIMEOUT_MS);
     try {
@@ -2242,19 +2309,20 @@ async function fetchTelemetryMetrics(env: Env, now: Date): Promise<MetricsPayloa
  * tells the client which it is. A 502 here would also poison the edge cache in a
  * way that is harder to recover from than a stale-but-usable payload.
  */
-async function handleGetTelemetryMetrics(env: Env, ctx: ExecutionContext, now: Date): Promise<Response> {
-    const cached = await readMetricsCache(env, now);
+async function handleGetTelemetryMetrics(env: Env, now: Date): Promise<Response> {
+    const base = telemetryBaseUrl(env);
+    const cached = readMetricsCache(base, now);
     if (cached) {
         return jsonResponse(cached, { status: 200, headers: { "Cache-Control": METRICS_CACHE_CONTROL } }, env);
     }
 
-    const payload = await fetchTelemetryMetrics(env, now);
+    const payload = await fetchTelemetryMetrics(base, now);
 
     // A FAILED fetch is not cached: a single bad moment at the telemetry server
     // would otherwise blank the panel for the whole TTL. Success and failure are
     // cached differently on purpose.
     if (payload.ok) {
-        ctx.waitUntil(writeMetricsCache(env, payload).catch(() => undefined));
+        writeMetricsCache(base, now, payload);
     }
 
     return jsonResponse(
@@ -2301,20 +2369,6 @@ async function handleGetGalleryImage(env: Env, fileId: string): Promise<Response
     return new Response(object.body, { status: 200, headers });
 }
 
-/**
- * `POST /manage/gallery` -- an officer uploads a photo.
- *
- * THE PERMISSION CHECK IS THE ONLY GATE. The Drive write uses the service
- * account's credentials, so Google enforces nothing about the caller -- exactly
- * the same shape as event creation, and the same reasoning as permissions.ts.
- * It reuses `canCreateEvents` rather than adding a parallel flag: "may manage
- * the team's public presence" is one decision, and two flags would drift (see
- * the note on the session claim).
- *
- * The bytes are read ONCE into memory because both Drive and R2 need them and a
- * Worker request body can only be consumed once. The size ceiling in
- * `validateGalleryUpload` is what keeps that bounded.
- */
 /**
  * `PATCH /manage/gallery/{id}` -- hide or restore a photo.
  *
@@ -2490,6 +2544,20 @@ async function handleGallerySetOrder(env: Env, request: Request, now: Date): Pro
     return managementJson({ keys, count: keys.length }, { status: 200 }, env);
 }
 
+/**
+ * `POST /manage/gallery` -- an officer uploads a photo.
+ *
+ * THE PERMISSION CHECK IS THE ONLY GATE. The Drive write uses the service
+ * account's credentials, so Google enforces nothing about the caller -- exactly
+ * the same shape as event creation, and the same reasoning as permissions.ts.
+ * It reuses `canCreateEvents` rather than adding a parallel flag: "may manage
+ * the team's public presence" is one decision, and two flags would drift (see
+ * the note on the session claim).
+ *
+ * The bytes are read ONCE into memory because both Drive and R2 need them and a
+ * Worker request body can only be consumed once. The size ceiling in
+ * `validateGalleryUpload` is what keeps that bounded.
+ */
 async function handleGalleryUpload(env: Env, request: Request, now: Date): Promise<Response> {
     const auth = await verifySession(env.SESSION_SECRET, bearerToken(request.headers.get("Authorization")));
     if (!auth.ok) return managementError(env, 401, auth.reason);
@@ -2561,39 +2629,55 @@ async function handleGalleryUpload(env: Env, request: Request, now: Date): Promi
  * route entirely (fail closed).
  */
 async function handleGallerySync(env: Env, request: Request, now: Date): Promise<Response> {
-    const expected = env.GALLERY_SYNC_TOKEN;
+    const expected = env.GALLERY_SYNC_TOKEN?.trim();
     if (!expected) return managementError(env, 503, "Gallery sync is not enabled.");
     const provided = bearerToken(request.headers.get("Authorization"));
     // Constant-time comparison: a length-dependent early exit leaks how much of
     // a guessed token matched.
-    if (!provided || !timingSafeEqualStrings(provided, expected)) {
+    if (!provided || !(await timingSafeEqualStrings(provided, expected))) {
         return managementError(env, 401, "Invalid sync token.");
     }
-    const result = await syncGallery(env, now);
-    return managementJson(
-        {
-            syncedAt: result.manifest.syncedAt,
-            images: result.manifest.entries.length,
-            mirrored: result.mirrored,
-            deleted: result.deleted,
-            pending: result.manifest.pending.length,
-            warning: result.manifest.warning,
-        },
-        { status: 200 },
-        env,
-    );
+    if (missingDriveConfig(env).length > 0) {
+        return managementError(env, 503, "The gallery is not configured yet.");
+    }
+    try {
+        const result = await syncGallery(env, now);
+        return managementJson(
+            {
+                syncedAt: result.manifest.syncedAt,
+                images: result.manifest.entries.length,
+                mirrored: result.mirrored,
+                deleted: result.deleted,
+                pending: result.manifest.pending.length,
+                warning: result.manifest.warning,
+            },
+            { status: 200 },
+            env,
+        );
+    } catch (err) {
+        const detail = err instanceof Error ? err.message : "Gallery sync failed.";
+        return managementError(env, 502, detail);
+    }
 }
 
 /**
- * Compare two strings without short-circuiting on the first difference.
+ * Compare two strings in constant time without leaking length.
  *
- * Kept local because the manual loop is the whole point -- `===` on a secret is
- * a timing side channel.
+ * Hashing both inputs to fixed 32-byte SHA-256 digests avoids any early exit on
+ * `a.length !== b.length` while keeping the comparison loop constant-length.
  */
-function timingSafeEqualStrings(a: string, b: string): boolean {
-    if (a.length !== b.length) return false;
+async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
+    const encoder = new TextEncoder();
+    const [digestA, digestB] = await Promise.all([
+        crypto.subtle.digest("SHA-256", encoder.encode(a)),
+        crypto.subtle.digest("SHA-256", encoder.encode(b)),
+    ]);
+    const viewA = new Uint8Array(digestA);
+    const viewB = new Uint8Array(digestB);
     let diff = 0;
-    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    for (let i = 0; i < viewA.length; i++) {
+        diff |= (viewA[i] ?? 0) ^ (viewB[i] ?? 0);
+    }
     return diff === 0;
 }
 
@@ -2843,7 +2927,7 @@ export default {
             case "gallery-image":
                 return handleGetGalleryImage(env, fileId ?? "");
             case "telemetry-metrics":
-                return handleGetTelemetryMetrics(env, ctx, now);
+                return handleGetTelemetryMetrics(env, now);
             default:
                 return handleGetEvents(env, ctx, route.audience, parseChannelFilter(url.searchParams));
         }
@@ -2867,48 +2951,58 @@ export default {
      * transient upstream problem, and the next run repairs it -- both the
      * manifest and the calendar keep serving throughout.
      */
-    async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-        // --- Gallery -------------------------------------------------------
-        if (missingDriveConfig(env).length > 0) {
-            console.warn("gallery sync skipped: Drive is not configured");
-        } else {
+    async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+        const cron = controller?.cron;
+
+        // --- Gallery (every 5 min; skipped on the 15-min archive tick) ------
+        if (cron !== "*/15 * * * *") {
+            if (missingDriveConfig(env).length > 0) {
+                console.warn("gallery sync skipped: Drive is not configured");
+            } else {
+                ctx.waitUntil(
+                    syncGallery(env)
+                        .then((result) => {
+                            console.log(
+                                `gallery sync: ${result.manifest.entries.length} images, ` +
+                                    `${result.mirrored} mirrored, ${result.deleted} deleted, ` +
+                                    `${result.manifest.pending.length} pending` +
+                                    (result.manifest.warning ? ` (${result.manifest.warning})` : ""),
+                            );
+                        })
+                        .catch((err: unknown) => {
+                            console.error(
+                                `gallery sync failed: ${err instanceof Error ? err.message : "unknown error"}`,
+                            );
+                        }),
+                );
+            }
+        }
+
+        // --- Event archive (every 15 min; skipped on the 5-min gallery tick) -
+        if (cron !== "*/5 * * * *") {
             ctx.waitUntil(
-                syncGallery(env)
-                    .then((result) => {
+                reconcileEventsArchive(env)
+                    .then((outcome) => {
+                        if (outcome.skipped) {
+                            console.log(`event archive: skipped (${outcome.skipped})`);
+                            return;
+                        }
                         console.log(
-                            `gallery sync: ${result.manifest.entries.length} images, ` +
-                                `${result.mirrored} mirrored, ${result.deleted} deleted, ` +
-                                `${result.manifest.pending.length} pending` +
-                                (result.manifest.warning ? ` (${result.manifest.warning})` : ""),
+                            `event archive: ${outcome.result?.posted ?? 0} posted, ` +
+                                `${outcome.result?.edited ?? 0} edited, ` +
+                                `${outcome.result?.deleted ?? 0} deleted, ` +
+                                `${outcome.result?.unchanged ?? 0} unchanged` +
+                                (outcome.result?.tooLarge.length
+                                    ? `, ${outcome.result.tooLarge.length} too large`
+                                    : "") +
+                                (outcome.result?.warnings.length ? `, ${outcome.result.warnings.length} warnings` : ""),
                         );
                     })
                     .catch((err: unknown) => {
-                        console.error(`gallery sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+                        console.error(`event archive failed: ${err instanceof Error ? err.message : "unknown error"}`);
                     }),
             );
         }
-
-        // --- Event archive -------------------------------------------------
-        ctx.waitUntil(
-            reconcileEventsArchive(env)
-                .then((outcome) => {
-                    if (outcome.skipped) {
-                        console.log(`event archive: skipped (${outcome.skipped})`);
-                        return;
-                    }
-                    console.log(
-                        `event archive: ${outcome.result?.posted ?? 0} posted, ` +
-                            `${outcome.result?.edited ?? 0} edited, ` +
-                            `${outcome.result?.deleted ?? 0} deleted, ` +
-                            `${outcome.result?.unchanged ?? 0} unchanged` +
-                            (outcome.result?.tooLarge.length ? `, ${outcome.result.tooLarge.length} too large` : "") +
-                            (outcome.result?.warnings.length ? `, ${outcome.result.warnings.length} warnings` : ""),
-                    );
-                })
-                .catch((err: unknown) => {
-                    console.error(`event archive failed: ${err instanceof Error ? err.message : "unknown error"}`);
-                }),
-        );
     },
     // Exported so `wrangler types` picks up the Env shape for editor use.
 } satisfies ExportedHandler<Env>;

@@ -15,8 +15,17 @@
  * makes it an open-redirect candidate if the allowlist is ever loosened.
  */
 
+import { generateKeyPairSync } from "node:crypto";
+import { clearTokenCache } from "../../../worker/src/googleAuth";
 import worker from "../../../worker/src/index";
+import { RETURN_PATH_ALLOWLIST } from "../../../worker/src/oauth";
 import { createSession, signPayload } from "../../../worker/src/session";
+
+const realFetch = global.fetch;
+afterEach(() => {
+    global.fetch = realFetch;
+    clearTokenCache();
+});
 
 const SECRET = "test-session-secret";
 const GUILD = "1017960606403416085";
@@ -246,9 +255,13 @@ describe("POST /manage/gallery", () => {
         return form;
     }
 
-    async function upload(options: { token?: string; file?: { name: string; type: string; bytes: Uint8Array } }) {
-        const env = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket() };
-        const { ctx } = makeCtx();
+    async function upload(options: {
+        token?: string;
+        file?: { name: string; type: string; bytes: Uint8Array };
+        env?: Record<string, unknown>;
+    }) {
+        const env = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...options.env };
+        const { ctx, promises } = makeCtx();
         const headers: Record<string, string> = { Origin: PROD_ORIGIN };
         if (options.token) headers.Authorization = `Bearer ${options.token}`;
         const request = new Request("https://worker.example/manage/gallery", {
@@ -256,7 +269,9 @@ describe("POST /manage/gallery", () => {
             headers,
             body: multipart(options.file ?? { name: "boat.jpg", type: "image/jpeg", bytes: JPEG }),
         });
-        return fetchWorker(request, env, ctx);
+        const res = await fetchWorker(request, env, ctx);
+        await Promise.all(promises);
+        return { res, env };
     }
 
     /** A minimal valid JPEG header. */
@@ -265,12 +280,12 @@ describe("POST /manage/gallery", () => {
     it("rejects an unauthenticated upload", async () => {
         // THE CRITICAL TEST. The Drive write uses the service account, so
         // Discord enforces nothing -- this check is the whole gate.
-        const res = await upload({});
+        const { res } = await upload({});
         expect(res.status).toBe(401);
     });
 
     it("rejects a forged token", async () => {
-        const res = await upload({
+        const { res } = await upload({
             token: await createSession("wrong-secret", { id: "1", name: "X", canCreateEvents: true }).then(
                 (s) => s.token,
             ),
@@ -279,14 +294,14 @@ describe("POST /manage/gallery", () => {
     });
 
     it("rejects a member without the officer permission", async () => {
-        const res = await upload({ token: await memberToken() });
+        const { res } = await upload({ token: await memberToken() });
         expect(res.status).toBe(403);
     });
 
     it("rejects an expired session", async () => {
         const past = new Date(Date.now() - 3 * 60 * 60 * 1000);
         const { token } = await createSession(SECRET, { id: "1", name: "Officer", canCreateEvents: true }, past);
-        const res = await upload({ token });
+        const { res } = await upload({ token });
         expect(res.status).toBe(401);
     });
 
@@ -305,7 +320,7 @@ describe("POST /manage/gallery", () => {
     it("rejects a file whose bytes are not an image, even under an image name", async () => {
         // The declared type is the OS's guess at the extension, so the bytes
         // get the final say.
-        const res = await upload({
+        const { res } = await upload({
             token: await officerToken(),
             file: {
                 name: "fake.jpg",
@@ -320,13 +335,60 @@ describe("POST /manage/gallery", () => {
         const heic = new Uint8Array(32);
         heic.set([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70], 0);
         heic.set([0x68, 0x65, 0x69, 0x63], 8); // "heic"
-        const res = await upload({
+        const { res } = await upload({
             token: await officerToken(),
             file: { name: "IMG_1.heic", type: "image/heic", bytes: heic },
         });
         const body = (await res.json()) as { error: string };
         expect(res.status).toBe(400);
         expect(body.error).toContain("HEIC");
+    });
+
+    it("still reaches byte sniffing and explains HEIC when File.type is blank", async () => {
+        const heic = new Uint8Array(32);
+        heic.set([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70], 0);
+        heic.set([0x68, 0x65, 0x69, 0x63], 8); // "heic"
+        const { res } = await upload({
+            token: await officerToken(),
+            file: { name: "IMG_1.heic", type: "", bytes: heic },
+        });
+        const body = (await res.json()) as { error: string };
+        expect(res.status).toBe(400);
+        expect(body.error).toContain("HEIC");
+    });
+
+    it("uploads to Drive, mirrors to R2, updates manifest, and returns 201", async () => {
+        const { privateKey } = generateKeyPairSync("rsa", {
+            modulusLength: 2048,
+            privateKeyEncoding: { type: "pkcs8", format: "pem" },
+            publicKeyEncoding: { type: "spki", format: "pem" },
+        });
+        global.fetch = (async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.includes("oauth2.googleapis.com/token")) {
+                return new Response(JSON.stringify({ access_token: "goog-token", expires_in: 3600 }), { status: 200 });
+            }
+            if (url.includes("upload/drive/v3/files")) {
+                return new Response(JSON.stringify({ id: "drive-new-1", name: "boat.jpg" }), { status: 200 });
+            }
+            if (url.includes("drive/v3/files/drive-new-1")) {
+                return new Response(JPEG, { status: 200, headers: { "Content-Type": "image/jpeg" } });
+            }
+            return new Response("unexpected", { status: 404 });
+        }) as unknown as typeof fetch;
+
+        const bucket = makeBucket();
+        const kv = makeKv();
+        const { res } = await upload({
+            token: await officerToken(),
+            file: { name: "boat.jpg", type: "", bytes: JPEG },
+            env: { GOOGLE_PRIVATE_KEY: privateKey, GALLERY_BUCKET: bucket, EVENTS_KV: kv },
+        });
+        expect(res.status).toBe(201);
+        const body = (await res.json()) as { id: string; name: string; mirrored: boolean };
+        expect(body).toEqual({ id: "drive-new-1", name: "boat.jpg", mirrored: true });
+        expect(bucket.objects["gallery/drive-new-1"]).toBeDefined();
+        expect(kv.store["gallery:manifest:v1"]).toBeDefined();
     });
 
     it("returns 503 when Drive is not configured, after the session check", async () => {
@@ -362,6 +424,11 @@ describe("POST /manage/gallery/sync", () => {
         expect(res.status).toBe(503);
     });
 
+    it("is disabled when GALLERY_SYNC_TOKEN is whitespace-only", async () => {
+        const { res } = await call("/manage/gallery/sync", "POST", { env: { GALLERY_SYNC_TOKEN: "   " } });
+        expect(res.status).toBe(503);
+    });
+
     it("rejects a wrong token", async () => {
         const { res } = await call("/manage/gallery/sync", "POST", { token: "wrong" });
         expect(res.status).toBe(401);
@@ -370,6 +437,48 @@ describe("POST /manage/gallery/sync", () => {
     it("rejects a request with no token", async () => {
         const { res } = await call("/manage/gallery/sync", "POST");
         expect(res.status).toBe(401);
+    });
+
+    it("503s with CORS headers when Drive is not configured", async () => {
+        const { res } = await call("/manage/gallery/sync", "POST", {
+            token: "sync-token",
+            env: { DRIVE_GALLERY_FOLDER_ID: "" },
+        });
+        expect(res.status).toBe(503);
+        expect(res.headers.get("Access-Control-Allow-Origin")).toBe(PROD_ORIGIN);
+    });
+
+    it("502s with managementError JSON when sync fails unexpectedly", async () => {
+        const { privateKey } = generateKeyPairSync("rsa", {
+            modulusLength: 2048,
+            privateKeyEncoding: { type: "pkcs8", format: "pem" },
+            publicKeyEncoding: { type: "spki", format: "pem" },
+        });
+        global.fetch = (async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.includes("oauth2.googleapis.com/token")) {
+                return new Response(JSON.stringify({ access_token: "goog-token", expires_in: 3600 }), { status: 200 });
+            }
+            if (url.includes("drive/v3/files")) {
+                return new Response(JSON.stringify({ files: [] }), { status: 200 });
+            }
+            return new Response("unexpected", { status: 404 });
+        }) as unknown as typeof fetch;
+
+        const bucket = {
+            ...makeBucket(),
+            async list() {
+                throw new Error("R2 outage");
+            },
+        };
+        const { res } = await call("/manage/gallery/sync", "POST", {
+            token: "sync-token",
+            env: { GOOGLE_PRIVATE_KEY: privateKey, GALLERY_BUCKET: bucket },
+        });
+        expect(res.status).toBe(502);
+        expect(res.headers.get("Access-Control-Allow-Origin")).toBe(PROD_ORIGIN);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toContain("R2 outage");
     });
 });
 
@@ -392,7 +501,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/gallery/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/gallery/"));
     });
 
     it("refuses an off-site return path, preventing an open redirect", async () => {
@@ -406,7 +515,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/calendar/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/calendar/"));
     });
 
     it("refuses a protocol-relative return path", async () => {
@@ -418,7 +527,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/calendar/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/calendar/"));
     });
 
     it("defaults to the calendar when no return path is given", async () => {
@@ -430,7 +539,7 @@ describe("auth return path", () => {
                 .replace(/-/g, "+")
                 .replace(/_/g, "/"),
         );
-        expect(payload.ret).toBe("/calendar/");
+        expect(payload.r).toBe(RETURN_PATH_ALLOWLIST.indexOf("/calendar/"));
     });
 
     it("ignores a tampered return path in the state", async () => {
@@ -438,9 +547,9 @@ describe("auth return path", () => {
         // than redirecting somewhere new.
         const forged = await signPayload(SECRET, {
             n: "x",
-            exp: Math.floor(Date.now() / 1000) + 600,
-            purpose: "oauth-state",
-            ret: "/gallery/",
+            e: Math.floor(Date.now() / 1000) + 600,
+            p: "s",
+            r: RETURN_PATH_ALLOWLIST.indexOf("/gallery/"),
         });
         const tampered = `${forged.slice(0, forged.lastIndexOf("."))}.AAAA`;
         const { res } = await call("/manage/auth/callback", "POST", {

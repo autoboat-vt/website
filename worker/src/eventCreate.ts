@@ -25,14 +25,16 @@
  * 400 that the user cannot interpret, and the form only offers the
  * combinations Discord actually supports.
  *
- * WARNING: `end` and `count` are deliberately absent from the accepted input. They
- * are documented as "cannot be set externally", so accepting them would create
- * an infinite series while the UI claimed it ended. An infinite series is
- * still deletable from the website's point of view only via Discord; see the
- * note on the form.
+ * WARNING: `end` and `count` are deliberately absent from the recurrence input.
+ * They are documented as "cannot be set externally", so accepting them would
+ * create an infinite series while the UI claimed it ended. The series end is
+ * therefore expressed with `stopOn` instead: a local calendar date that is
+ * written into the description as a `Stop-On:` line (see `stopOn.ts`) and
+ * converted to an RRULE `UNTIL` by the normalizer.
  */
 
 import type { DiscordRecurrenceRule } from "./recurrence";
+import { isIsoDate, isoDateInTimeZone, TEAM_TIMEZONE, withStopOnLine } from "./stopOn";
 
 /** Discord's documented field limits. */
 export const MAX_NAME_LENGTH = 100;
@@ -80,6 +82,15 @@ export interface CreateEventInput {
     /** Physical place or link. Required for EXTERNAL events. */
     location?: string | null;
     recurrence?: CreateRecurrenceInput | null;
+    /**
+     * Last day of the series, as a local calendar date (`YYYY-MM-DD`).
+     *
+     * INCLUSIVE: a meeting on that date still happens. Discord cannot accept a
+     * recurrence end from an application, so this is stored in the description
+     * as a `Stop-On:` line and turned into RRULE `UNTIL` by the normalizer.
+     * Requires `recurrence`; a one-off has no series to stop.
+     */
+    stopOn?: string | null;
 }
 
 /** The body sent to Discord's create endpoint. */
@@ -301,6 +312,25 @@ export function validateCreateEvent(
         return { ok: false, error: `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.` };
     }
 
+    // Stop-On: a local calendar date, inclusive of the named day. Validated
+    // here rather than left to the parser in `stopOn.ts` because a typo would
+    // otherwise silently produce an INFINITE series -- exactly the failure this
+    // field exists to prevent.
+    let stopOn: string | null = null;
+    if (raw.stopOn !== null && raw.stopOn !== undefined) {
+        if (!raw.recurrence) {
+            return { ok: false, error: "A repeat end date only applies to a repeating event." };
+        }
+        if (!isIsoDate(raw.stopOn)) {
+            return { ok: false, error: "Repeat end date must be a calendar date." };
+        }
+        const startDate = isoDateInTimeZone(start, TEAM_TIMEZONE);
+        if (startDate !== null && raw.stopOn.trim() < startDate) {
+            return { ok: false, error: "Repeat end date must not be before the event starts." };
+        }
+        stopOn = raw.stopOn.trim();
+    }
+
     const channelId = raw.channelId === null || raw.channelId === undefined ? null : raw.channelId;
     const location = cleanText(raw.location);
     if (location && location.length > MAX_LOCATION_LENGTH) {
@@ -323,10 +353,17 @@ export function validateCreateEvent(
     }
 
     const description = withLocationLine(rawDescription, isExternal ? null : location);
+    // The stop-on has to live in the description (Discord rejects it anywhere
+    // else), and it is written AFTER the location line so the two conventions
+    // each keep their own line.
+    const described = stopOn ? withStopOnLine(description, stopOn) : description;
+    if (described && described.length > MAX_DESCRIPTION_LENGTH) {
+        return { ok: false, error: `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.` };
+    }
 
     const body: DiscordCreateEventBody = {
         name,
-        description: description ?? null,
+        description: described ?? null,
         scheduled_start_time: start.toISOString(),
         entity_type: isExternal ? ENTITY_EXTERNAL : ENTITY_VOICE,
         privacy_level: PRIVACY_GUILD_ONLY,

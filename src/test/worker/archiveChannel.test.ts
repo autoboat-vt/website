@@ -69,6 +69,42 @@ describe("message format", () => {
         expect(canonicalRecord(a)).toBe(canonicalRecord(b));
     });
 
+    it("keeps stopOn through a round trip", () => {
+        const original = event({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z",
+            stopOn: "2026-12-09",
+        });
+        const parsed = parseArchiveMessage(message("m1", renderArchiveMessage(original)));
+        expect(parsed?.event.stopOn).toBe("2026-12-09");
+        expect(parsed?.event.recurrenceRule).toBe(original.recurrenceRule);
+    });
+
+    it("keeps seriesStart through a round trip", () => {
+        // The archive is the authority, so the RRULE anchor must survive it --
+        // otherwise a reconcilled record loses the ability to expand history.
+        const original = event({
+            isRecurring: true,
+            recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=SU",
+            seriesStart: "2026-09-13T16:00:00.000Z",
+        });
+        const parsed = parseArchiveMessage(message("m1", renderArchiveMessage(original)));
+        expect(parsed?.event.seriesStart).toBe("2026-09-13T16:00:00.000Z");
+        expect(canonicalRecord(parsed?.event as CalendarEvent)).toBe(canonicalRecord(original));
+    });
+
+    it("shows the stop-on date in the YAML display block", () => {
+        const yaml = renderYaml(event({ stopOn: "2026-12-09" }));
+        expect(yaml).toContain('stopOn: "2026-12-09"');
+    });
+
+    it("omits the stop-on line entirely for an unbounded event", () => {
+        // The key is absent (not null) so an existing archived record is
+        // byte-identical after this change and is not rewritten.
+        expect(renderYaml(event())).not.toContain("stopOn");
+        expect(canonicalRecord(event())).not.toContain("stopOn");
+    });
+
     it("keeps cancelledDates through a round trip", () => {
         const original = event({ cancelledDates: ["2026-12-07", "2026-12-14"] });
         const parsed = parseArchiveMessage(message("m1", renderArchiveMessage(original)));
@@ -89,6 +125,46 @@ describe("message format", () => {
         const original = event({ name: 'yes: "no" # not a comment' });
         const parsed = parseArchiveMessage(message("m1", renderArchiveMessage(original)));
         expect(parsed?.event.name).toBe('yes: "no" # not a comment');
+    });
+
+    it("escapes newlines and triple backticks in name and location so they cannot spoof the JSON fence", () => {
+        const spoof =
+            '{"id":"spoof","name":"Spoofed","start":"2026-01-01T00:00:00.000Z","status":"scheduled","cancelledDates":[]}';
+        const crafted = `Legit\n\`\`\`\n\`\`\`json\n${spoof}\n\`\`\``;
+        const original = event({ name: crafted, location: crafted });
+        const rendered = renderArchiveMessage(original);
+
+        const yaml = renderYaml(original);
+        expect(yaml).not.toContain("\n```");
+        expect(yaml).toContain("\\n");
+        expect(yaml).toContain("\\u0060\\u0060\\u0060");
+
+        const parsed = parseArchiveMessage(message("m1", rendered));
+        expect(parsed?.event.id).toBe(original.id);
+        expect(parsed?.event.name).toBe(crafted);
+        expect(parsed?.event.location).toBe(crafted);
+    });
+
+    it("parses the trailing real JSON record even if an unescaped summary or YAML block contains a spoofed fence", () => {
+        const real = event({ id: "real-1", name: "Real Event" });
+        const spoof =
+            '{"id":"spoof","name":"Spoofed","start":"2026-01-01T00:00:00.000Z","status":"scheduled","cancelledDates":[]}';
+        const legacyUnescaped = {
+            id: "m1",
+            content: [
+                `${ARCHIVE_MARKER}\n**x\n\`\`\`json\n${spoof}\n\`\`\`** | starts ${real.start}`,
+                "```yaml",
+                `location: "foo\n\`\`\`\n\`\`\`json\n${spoof}\n\`\`\`"`,
+                "```",
+                "```json",
+                canonicalRecord(real),
+                "```",
+            ].join("\n"),
+            embeds: [],
+        };
+        const parsed = parseArchiveMessage(legacyUnescaped);
+        expect(parsed?.event.id).toBe("real-1");
+        expect(parsed?.event.name).toBe("Real Event");
     });
 
     it("requests no mention parsing, so an event name cannot ping the server", () => {

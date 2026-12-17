@@ -136,3 +136,25 @@ export function formatRecurrenceRule(rule: DiscordRecurrenceRule | null | undefi
 
     return parts.join(";");
 }
+
+/**
+ * Attach an externally supplied `UNTIL` to an RRULE body.
+ *
+ * This is how the description's `Stop-On:` convention reaches the rule: Discord
+ * refuses to accept a recurrence `end` from an application (see eventCreate.ts),
+ * so a series created from the website stores its last day in the description
+ * and the normalizer turns it into `UNTIL` here.
+ *
+ * A rule that ALREADY carries UNTIL is left alone. Discord's own `end` is the
+ * server's statement about the series, and a description line must not extend
+ * a series past what Discord says. (In practice `end` is never set -- the API
+ * rejects it -- so this mostly guards archived records from before.)
+ *
+ * Returns the body unchanged when either input is missing, so callers can pass
+ * an optional bound without branching.
+ */
+export function withUntil(rule: string | null, until: string | null): string | null {
+    if (!rule || !until) return rule;
+    if (/;UNTIL=/i.test(rule)) return rule;
+    return `${rule};UNTIL=${until}`;
+}

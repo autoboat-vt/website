@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+
 # bump-cicd.sh — sync external/cicd/ (vendored tracked files) with upstream main.
 #
 # `external/cicd/` is a vendored copy of VT's reference S4 CI templates, owned

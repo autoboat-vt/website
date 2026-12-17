@@ -1,6 +1,6 @@
 import { Check, Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { loadSession, ManageError, type ManageSession, reconcileArchive } from "../lib/eventManage";
+import { loadSession, ManageError, type ManageSession, reconcileArchive, subscribeSession } from "../lib/eventManage";
 
 /**
  * "Update archive" control for the officers calendar.
@@ -28,13 +28,8 @@ export default function ArchiveRefresh() {
     const [message, setMessage] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    // The calendar page can finish a login in another control, so re-read when
-    // the tab regains focus rather than only on mount.
-    useEffect(() => {
-        const refresh = () => setSession(loadSession());
-        window.addEventListener("focus", refresh);
-        return () => window.removeEventListener("focus", refresh);
-    }, []);
+    // Stay synchronized with login/logout/401 across sibling controls and focus.
+    useEffect(() => subscribeSession(() => setSession(loadSession())), []);
 
     const run = useCallback(async () => {
         const current = session ?? loadSession();

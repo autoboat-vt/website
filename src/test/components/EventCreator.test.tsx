@@ -158,6 +158,107 @@ describe("signed in", () => {
         expect(screen.getByLabelText(/event name/i)).toHaveValue("");
     });
 
+    it("shows the Stop on field only when the event repeats", () => {
+        seedSession();
+        render(<EventCreator />);
+        fireEvent.click(screen.getByRole("button", { name: /add event/i }));
+
+        // A one-off has no series to bound.
+        expect(screen.queryByLabelText(/^stop on$/i)).not.toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "weekly" } });
+        expect(screen.getByLabelText(/^stop on$/i)).toBeInTheDocument();
+
+        // Changing back hides it, so a stale date cannot be submitted.
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "none" } });
+        expect(screen.queryByLabelText(/^stop on$/i)).not.toBeInTheDocument();
+    });
+
+    it("sends the Stop on date with a repeating event", async () => {
+        seedSession();
+        const fetchMock = jest.fn(async () =>
+            jsonResponse(
+                { event: { id: "e1", name: "Meeting", start: "", audience: "public" }, officerOnly: false },
+                201,
+            ),
+        );
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        render(<EventCreator />);
+        fireEvent.click(screen.getByRole("button", { name: /add event/i }));
+        fireEvent.change(screen.getByLabelText(/event name/i), { target: { value: "Meeting" } });
+        fireEvent.change(screen.getByLabelText(/^starts$/i), { target: { value: "2026-11-05T19:00" } });
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "weekly" } });
+        fireEvent.change(screen.getByLabelText(/^stop on$/i), { target: { value: "2026-12-09" } });
+        fireEvent.click(screen.getByRole("button", { name: /create event/i }));
+
+        await screen.findByRole("status");
+        const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        const sent = JSON.parse(init.body as string);
+        expect(sent.stopOn).toBe("2026-12-09");
+        expect(sent.recurrence.frequency).toBe("WEEKLY");
+    });
+
+    it("omits stopOn for a one-off event", async () => {
+        seedSession();
+        const fetchMock = jest.fn(async () =>
+            jsonResponse(
+                { event: { id: "e1", name: "Meeting", start: "", audience: "public" }, officerOnly: false },
+                201,
+            ),
+        );
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        render(<EventCreator />);
+        fireEvent.click(screen.getByRole("button", { name: /add event/i }));
+        fireEvent.change(screen.getByLabelText(/event name/i), { target: { value: "Meeting" } });
+        fireEvent.change(screen.getByLabelText(/^starts$/i), { target: { value: "2026-11-05T19:00" } });
+        fireEvent.click(screen.getByRole("button", { name: /create event/i }));
+
+        await screen.findByRole("status");
+        const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        const sent = JSON.parse(init.body as string);
+        expect(sent.stopOn).toBeNull();
+        expect(sent.recurrence).toBeNull();
+    });
+
+    it("clears the Stop on date after a successful create", async () => {
+        seedSession();
+        global.fetch = jest.fn(async () =>
+            jsonResponse(
+                { event: { id: "e1", name: "Meeting", start: "", audience: "public" }, officerOnly: false },
+                201,
+            ),
+        ) as unknown as typeof fetch;
+
+        render(<EventCreator />);
+        fireEvent.click(screen.getByRole("button", { name: /add event/i }));
+        fireEvent.change(screen.getByLabelText(/event name/i), { target: { value: "Meeting" } });
+        fireEvent.change(screen.getByLabelText(/^starts$/i), { target: { value: "2026-11-05T19:00" } });
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "weekly" } });
+        fireEvent.change(screen.getByLabelText(/^stop on$/i), { target: { value: "2026-12-09" } });
+        fireEvent.click(screen.getByRole("button", { name: /create event/i }));
+
+        await screen.findByRole("status");
+        expect(screen.getByLabelText(/^repeats$/i)).toHaveValue("none");
+        // Switching back to a repeating event must not resurrect the old date.
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "weekly" } });
+        expect(screen.getByLabelText(/^stop on$/i)).toHaveValue("");
+    });
+
+    it("clears the Stop on date when the repeat choice goes back to none", () => {
+        seedSession();
+        render(<EventCreator />);
+        fireEvent.click(screen.getByRole("button", { name: /add event/i }));
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "weekly" } });
+        fireEvent.change(screen.getByLabelText(/^stop on$/i), { target: { value: "2026-12-09" } });
+
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "none" } });
+        fireEvent.change(screen.getByLabelText(/^repeats$/i), { target: { value: "monthly" } });
+
+        expect(screen.getByLabelText(/^stop on$/i)).toHaveValue("");
+    });
+
     it("warns when the officer channel is selected", () => {
         seedSession();
         render(<EventCreator />);

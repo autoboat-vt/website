@@ -25,13 +25,15 @@ on:
             - main
     workflow_dispatch:
 
-permissions:
-    contents: write
-    pull-requests: write
+permissions: {}
 
 jobs:
     update-date:
         runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: write
+            pull-requests: write
         # Don't loop: skip if the last commit was from this workflow
         # (the auto-merge commit is authored by github-actions[bot]).
         if: github.actor != 'github-actions[bot]'

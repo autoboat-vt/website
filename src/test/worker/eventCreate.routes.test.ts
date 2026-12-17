@@ -390,9 +390,9 @@ describe("POST /manage/auth/callback", () => {
     it("rejects an expired state", async () => {
         // Mint a state that expired an hour ago.
         const expired = await signPayload(SECRET, {
-            purpose: "oauth-state",
+            p: "s",
             n: "x",
-            exp: Math.floor(Date.now() / 1000) - 3600,
+            e: Math.floor(Date.now() / 1000) - 3600,
         });
         const { res } = await call("/manage/auth/callback", "POST", { body: { code: "the-code", state: expired } });
         expect(res.status).toBe(400);
@@ -592,6 +592,46 @@ describe("POST /manage/events -- creation", () => {
         expect(create?.headers.get("X-Audit-Log-Reason")).toBeTruthy();
     });
 
+    it("carries a Stop-On date through to the Discord description", async () => {
+        // The whole point of the convention: Discord refuses a recurrence end,
+        // so the bound has to travel in the description and come back as UNTIL.
+        const stopOnDate = new Date(Date.now() + 400 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const token = await officerToken();
+        const calls = stubDiscord([
+            { match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } },
+        ]);
+        const { res } = await call("/manage/events", "POST", {
+            body: {
+                ...validBody,
+                recurrence: { frequency: "WEEKLY", byWeekday: [3] },
+                // FUTURE is a year out, so the bound must be later still.
+                stopOn: stopOnDate,
+            },
+            token,
+        });
+        expect(res.status).toBe(201);
+
+        const create = calls.find((c) => c.url.includes("/scheduled-events"));
+        const sent = JSON.parse(create?.body ?? "{}");
+        expect(sent.description).toBe(`Stop-On: ${stopOnDate}`);
+        // NOT smuggled into the rule, which Discord would reject.
+        expect(sent.recurrence_rule).not.toHaveProperty("end");
+        expect(sent.recurrence_rule).not.toHaveProperty("count");
+    });
+
+    it("rejects a Stop-On date with no recurrence and never calls Discord", async () => {
+        const token = await officerToken();
+        const calls = stubDiscord([
+            { match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } },
+        ]);
+        const { res } = await call("/manage/events", "POST", {
+            body: { ...validBody, stopOn: FUTURE.slice(0, 10) },
+            token,
+        });
+        expect(res.status).toBe(400);
+        expect(calls).toHaveLength(0);
+    });
+
     it("reports officerOnly when the event lands in the officer channel", async () => {
         const token = await officerToken();
         stubDiscord([
@@ -670,6 +710,41 @@ describe("POST /manage/events -- creation", () => {
         expect(stored.events.map((e) => e.id).sort()).toEqual(["evt-1", "old-1"]);
     });
 
+    it("preserves messageIds and messageIdsChannelId across create and honors RETENTION_DAYS", async () => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
+        let putOptions: unknown;
+        const baseKv = makeKv({
+            "events:v2": {
+                fetchedAt: Date.now(),
+                events: [],
+                messageIds: { "old-1": "msg-old-1" },
+                messageIdsChannelId: "1577180088313839707",
+            },
+        });
+        const kv = {
+            ...baseKv,
+            async put(key: string, value: string, options?: unknown) {
+                putOptions = options;
+                return baseKv.put(key, value);
+            },
+        };
+        await call("/manage/events", "POST", {
+            body: validBody,
+            token,
+            kv,
+            env: { RETENTION_DAYS: "30" },
+        });
+
+        const stored = kv.writes["events:v2"] as {
+            messageIds?: Record<string, string>;
+            messageIdsChannelId?: string;
+        };
+        expect(stored.messageIds).toEqual({ "old-1": "msg-old-1" });
+        expect(stored.messageIdsChannelId).toBe("1577180088313839707");
+        expect(putOptions).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
+    });
+
     it("400s an invalid payload without calling Discord", async () => {
         const token = await officerToken();
         const calls = stubDiscord([
@@ -708,6 +783,13 @@ describe("POST /manage/events -- creation", () => {
             throw new Error("network down");
         }) as unknown as typeof fetch;
         expect((await call("/manage/events", "POST", { body: validBody, token })).res.status).toBe(502);
+    });
+
+    it.each([500, 503, 504])("maps a Discord %i response to 502", async (upstreamStatus) => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: upstreamStatus, body: { message: "upstream" } } }]);
+        const { res } = await call("/manage/events", "POST", { body: validBody, token });
+        expect(res.status).toBe(502);
     });
 
     it("does not fail the request when the warm KV write fails", async () => {
@@ -915,6 +997,46 @@ describe("DELETE /manage/events/{id} -- deletion", () => {
             throw new Error("network down");
         }) as unknown as typeof fetch;
         expect((await call(`/manage/events/${EVENT_ID}`, "DELETE", { token })).res.status).toBe(502);
+    });
+
+    it.each([500, 503, 504])("502s when Discord returns %i", async (upstreamStatus) => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: upstreamStatus, body: { message: "upstream" } } }]);
+        expect((await call(`/manage/events/${EVENT_ID}`, "DELETE", { token })).res.status).toBe(502);
+    });
+
+    it("preserves messageIds and messageIdsChannelId across delete and honors RETENTION_DAYS", async () => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
+        let putOptions: unknown;
+        const baseKv = makeKv({
+            "events:v2": {
+                fetchedAt: Date.now(),
+                events: [archived(EVENT_ID), archived("1340000000000000002")],
+                messageIds: { [EVENT_ID]: "msg-del", "1340000000000000002": "msg-keep" },
+                messageIdsChannelId: "1577180088313839707",
+            },
+        });
+        const kv = {
+            ...baseKv,
+            async put(key: string, value: string, options?: unknown) {
+                putOptions = options;
+                return baseKv.put(key, value);
+            },
+        };
+        await call(`/manage/events/${EVENT_ID}`, "DELETE", {
+            token,
+            kv,
+            env: { RETENTION_DAYS: "30" },
+        });
+
+        const stored = kv.writes["events:v2"] as {
+            messageIds?: Record<string, string>;
+            messageIdsChannelId?: string;
+        };
+        expect(stored.messageIds).toEqual({ [EVENT_ID]: "msg-del", "1340000000000000002": "msg-keep" });
+        expect(stored.messageIdsChannelId).toBe("1577180088313839707");
+        expect(putOptions).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
     });
 
     it("does not fail the request when the archive write fails", async () => {

@@ -79,7 +79,7 @@ export default function Home() {
                         reach out! There is no experience required; we'll teach you everything you need to know. To
                         join, please fill out the interest form below and we will email you in the next recruiting
                         cycle. Also, join our Discord server as this is the primary way we share important announcements
-                        and communciate as a team.
+                        and communicate as a team.
                     </p>
                     <div id="how-to-join-box" className="mt-4 flex flex-wrap justify-center items-center gap-4">
                         <Hyperlink

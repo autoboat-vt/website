@@ -402,12 +402,15 @@ describe("Calendar page", () => {
         fireEvent.click(screen.getByRole("button", { name: /Monthly Review/i }));
 
         const dlg = within(screen.getByRole("dialog"));
-        const rows = dlg.getAllByText(/./, { selector: ".event-modal__meta-row" });
 
-        // The repeat line sits directly after the date/time row.
-        const recurrenceRow = dlg.getByText("Every month on the 4th Wednesday");
+        // The repeat line sits directly after the date/time row. Assert
+        // against real DOM order: the cadence and the series end share one
+        // element inside the row (see EventModal.test.tsx), so the row's own
+        // direct text nodes are empty and `getAllByText` cannot list it.
+        const rows = Array.from(document.querySelectorAll(".event-modal__meta-row"));
+        const recurrenceRow = dlg.getByText("Every month on the 4th Wednesday").closest(".event-modal__meta-row");
         expect(recurrenceRow).toHaveClass("event-modal__meta-row");
-        expect(rows[1]).toBe(recurrenceRow);
+        expect(rows.indexOf(recurrenceRow as Element)).toBe(1);
     });
 
     /**

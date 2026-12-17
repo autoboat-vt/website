@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { EVENTS_ICS_URL, OFFICERS_ICS_URL, OFFICERS_URL } from "../../lib/discord";
 
@@ -52,12 +52,19 @@ function renderOfficers() {
     );
 }
 
+async function flushMicrotasks() {
+    for (let i = 0; i < 6; i++) {
+        // eslint-disable-next-line no-await-in-loop
+        await Promise.resolve();
+    }
+}
+
 describe("Officers page", () => {
     it("requests the officer feed, not the public one", async () => {
         const fetchMock = fetchMockOnce([]);
         renderOfficers();
         await act(async () => {
-            await Promise.resolve();
+            await flushMicrotasks();
         });
 
         // Must be the officer route specifically -- the public route is a
@@ -70,13 +77,13 @@ describe("Officers page", () => {
         fetchMockOnce([]);
         renderOfficers();
         await act(async () => {
-            await Promise.resolve();
+            await flushMicrotasks();
         });
 
         // Open the subscribe panel.
-        (screen.getByRole("button", { name: /Subscribe/i }) as HTMLButtonElement).click();
+        fireEvent.click(screen.getByRole("button", { name: /Subscribe/i }));
         await act(async () => {
-            await Promise.resolve();
+            await flushMicrotasks();
         });
 
         expect(screen.getByText(OFFICERS_ICS_URL)).toBeInTheDocument();
@@ -87,12 +94,12 @@ describe("Officers page", () => {
         fetchMockOnce([]);
         renderOfficers();
         await act(async () => {
-            await Promise.resolve();
+            await flushMicrotasks();
         });
 
-        (screen.getByRole("button", { name: /Subscribe/i }) as HTMLButtonElement).click();
+        fireEvent.click(screen.getByRole("button", { name: /Subscribe/i }));
         await act(async () => {
-            await Promise.resolve();
+            await flushMicrotasks();
         });
 
         expect(screen.getByTestId("subscribe-webcal")).toHaveAttribute("href", expect.stringContaining("webcals://"));
@@ -102,9 +109,12 @@ describe("Officers page", () => {
         );
     });
 
-    it("exposes an accessible page heading", () => {
+    it("exposes an accessible page heading", async () => {
         fetchMockOnce([]);
         renderOfficers();
+        await act(async () => {
+            await flushMicrotasks();
+        });
         expect(screen.getByRole("heading", { level: 1, name: /Officers Calendar/i })).toBeInTheDocument();
     });
 

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Header from "../../components/Header";
 
@@ -17,6 +17,12 @@ function renderHeader() {
 }
 
 describe("Header", () => {
+    const realMatchMedia = window.matchMedia;
+
+    afterEach(() => {
+        window.matchMedia = realMatchMedia;
+    });
+
     it("renders the primary nav links in order", () => {
         renderHeader();
 
@@ -36,5 +42,34 @@ describe("Header", () => {
         for (const label of ["Calendar", "Live Map", "Gallery"]) {
             expect(screen.queryByText(label)).not.toBeInTheDocument();
         }
+    });
+
+    it("does not hide desktop navigation from assistive technology", () => {
+        renderHeader();
+
+        const links = document.getElementById("site-links");
+        expect(links).not.toBeNull();
+        expect(links).not.toHaveAttribute("aria-hidden", "true");
+    });
+
+    it("hides only the collapsed mobile drawer via aria-hidden", () => {
+        window.matchMedia = (query: string) => ({
+            matches: query === "(max-width: 499px)",
+            media: query,
+            onchange: null,
+            addListener: () => {},
+            removeListener: () => {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => false,
+        });
+
+        renderHeader();
+
+        const links = document.getElementById("site-links");
+        expect(links).toHaveAttribute("aria-hidden", "true");
+
+        fireEvent.click(screen.getByRole("button", { name: /toggle menu/i }));
+        expect(links).not.toHaveAttribute("aria-hidden", "true");
     });
 });

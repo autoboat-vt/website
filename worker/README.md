@@ -73,7 +73,7 @@ The telemetry server exposes `/metrics` in the Prometheus text format. That
 payload is ~106 kB across ~38 metric families, while the website's metrics panel
 graphs a handful of numbers. This route fetches it server-side, keeps only the
 families in `WANTED_FAMILIES` (`worker/src/metrics.ts`), and returns ~800 bytes
-of JSON — roughly a 130× reduction.
+of JSON - roughly a 130x reduction.
 
 Keeping the reduction here rather than in the browser means the raw exposition
 text never reaches a visitor, and the parsing cost is paid once per cache window
@@ -81,8 +81,10 @@ instead of once per viewer per poll.
 
 Behavior worth knowing:
 
-- **Cached 15 s**, keyed in `EVENTS_KV`. A failed upstream fetch is **not**
-  cached, so one bad moment does not blank the panel for the whole window.
+- **Cached 15 s** per Worker isolate in memory (not in `EVENTS_KV`, so dashboard
+  polling consumes zero KV writes against the free-tier limit), plus
+  `Cache-Control: public, max-age=15`. A failed upstream fetch is **not** cached,
+  so one bad moment does not blank the panel for the whole window.
 - **`ok: false` on upstream failure**, with every numeric field empty rather than
   zero. The panel renders "no data" instead of a real-looking measurement of 0.
 - **Public and read-only.** It is deliberately in the read-only route group, so
@@ -120,6 +122,48 @@ browser                      Worker                        Discord
   |   Authorization: Bearer      |-- DELETE /guilds/../scheduled-events/{id} -->
   |<--- { deleted } -------------|                              |
 ```
+
+### Past events and rolling start times
+
+Discord advances a recurring event's `scheduled_start_time` to the next upcoming
+occurrence, so the event object only describes the NEXT meeting. The series'
+original anchor is `recurrence_rule.start`; the Worker ships the earlier of the
+two as `seriesStart` and both consumers use it as the RRULE's `dtstart`. Without
+that, expanding the rule generates only future occurrences and every past meeting
+disappears -- which is a rendering bug, not a retention one, so the archive
+cannot compensate. If past events are missing again, check `seriesStart` first.
+
+### The login callback is length-limited
+
+The site's edge rejects any URL over 274 characters with a plain 403, and the
+OAuth callback carries `?code=...&state=...&iss=...`. The signed state is
+intentionally compact (short keys, allowlist index) to stay under it, and
+`/manage/auth/url` refuses a redirect URI that cannot fit. A verbose state is
+what made every sign-in land on "403 Forbidden". See
+`.github/instructions/discord-events.instructions.md`.
+
+### Ending a repeating series (`Stop-On`)
+
+Discord does not accept a recurrence end date from an application -- the rule
+object's `end` and `count` are documented as "cannot be set externally". The
+create form therefore sends a plain calendar date, `stopOn: "2026-12-09"`, and
+the Worker writes it into the event description:
+
+```
+Location: **Lavery Hall 335**
+Stop-On: 2026-12-09
+```
+
+The date is INCLUSIVE: a meeting on December 9th still happens. On the read path
+`worker/src/stopOn.ts` turns it into an RRULE `UNTIL` at the end of that day in
+`America/New_York`, so both the website's month grid and the `.ics` feed stop the
+series at the right occurrence. The line is stripped from the description before
+it is served, like a `Cancelled:` note. See
+`.github/instructions/discord-events.instructions.md` for the full rules.
+
+To stop a series by hand in Discord, edit the description and add a
+`Stop-On: <date>` line; no redeploy is needed (the cache refreshes on its TTL,
+and the archive reconcile follows).
 
 ### Why only officers
 
@@ -595,7 +639,7 @@ For the website to hit the local Worker, start it with
 npx wrangler deploy       # from worker/  (or: bunx wrangler deploy)
 ```
 
-Or deploy the Worker **and** the website in one shot from the repo root — the
+Or deploy the Worker **and** the website in one shot from the repo root -- the
 root `scripts/deploy.sh` runs this same `wrangler deploy` step (picking `bunx`
 when available, else `npx`):
 
@@ -608,7 +652,7 @@ The output line ends with the production URL, e.g.
 `https://autoboat-cloudflare-helper.<your-account>.workers.dev`. Paste that into
 [src/lib/discord.ts](../src/lib/discord.ts) as the `EVENTS_URL` fallback.
 
-Redeploying does not disturb `DISCORD_BOT_TOKEN` — Cloudflare secrets survive
+Redeploying does not disturb `DISCORD_BOT_TOKEN` -- Cloudflare secrets survive
 `wrangler deploy`. They are lost only if the Worker is deleted and recreated.
 
 ## Subscribing to the calendar
@@ -641,8 +685,8 @@ serialized in UTC.
 
 Set via `vars` in `wrangler.jsonc` (public, non-secret):
 
-- `DISCORD_GUILD_ID` — Discord server ID.
-- `ALLOWED_ORIGIN` — **comma-separated allowlist** of public origins allowed
+- `DISCORD_GUILD_ID` - Discord server ID.
+- `ALLOWED_ORIGIN` - **comma-separated allowlist** of public origins allowed
   to call this Worker. Default:
   `https://autoboat.aoe.vt.edu, https://www.autoboat.aoe.vt.edu`.
   The response echoes the caller's own `Origin` when it matches and omits
@@ -651,7 +695,7 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
   (don't use it in production), and a `*` mixed into a longer list fails closed.
 
   Local development needs **no** entry here: `localhost`, `127.0.0.1`, and
-  `[::1]` on any port are allowed automatically. That is deliberate — the
+  `[::1]` on any port are allowed automatically. That is deliberate -- the
   hostname and port both vary, and enumerating them is how the calendar broke:
   `localhost` and `127.0.0.1` are *different origins* to CORS even though they
   reach the same dev server.
@@ -659,20 +703,20 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
   WARNING: **`www.autoboat.aoe.vt.edu` must stay listed.** The www host serves the
   site rather than redirecting to the apex, so a visitor on the www URL is at a
   genuinely different origin. Omitting it made the calendar work at the apex and
-  fail on www. A canonical tag pointing at the apex does not help — that is a
+  fail on www. A canonical tag pointing at the apex does not help -- that is a
   crawler hint, not a browser redirect. `http://` variants need no entry; they
   301 to https before the app loads.
 
   WARNING: **If this list is missing an origin, the calendar shows "NetworkError
-  when attempting to fetch resource."** — the Worker still returns 200, so it
+  when attempting to fetch resource."** -- the Worker still returns 200, so it
   looks like an outage rather than a CORS rejection. The website now names the
   blocked origin in the error message, which is the fastest way to see which
   entry is missing.
-- `CACHE_TTL_SECONDS` — how long a cached payload is considered fresh, in
+- `CACHE_TTL_SECONDS` - how long a cached payload is considered fresh, in
   seconds. **180** (3 minutes), and must stay at or above it (see "KV write
   budget"). This is the refetch rate, not the key's lifetime.
   Also advertised to calendar clients as the `.ics` refresh interval.
-- `RETENTION_DAYS` — **optional**, and left unset by default, which keeps
+- `RETENTION_DAYS` - **optional**, and left unset by default, which keeps
   **every** event forever. Set it to prune archived events older than N days.
   Discord returns only `SCHEDULED`/`ACTIVE` events, so the archive is what makes
   past events visible at all. It does **not** affect the KV write budget (the
@@ -680,24 +724,26 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
   kept. Total history is bounded regardless by `MAX_ARCHIVED_EVENTS`.
   A malformed value keeps everything rather than falling back to a cutoff, since
   discarding history is unrecoverable.
-- `CALENDAR_NAME` — display name for the `.ics` feed. Default
+- `CALENDAR_NAME` - display name for the `.ics` feed. Default
   "AutoBoat at Virginia Tech". The `/officers/calendar.ics` route defaults to
   "AutoBoat Officers" instead.
-- `OFFICERS_CHANNEL_ID` — the officer-only voice channel id. **The only audience
+- `OFFICERS_CHANNEL_ID` - the officer-only voice channel id. **The only audience
   setting.** Omit it to use `DEFAULT_OFFICERS_CHANNEL_ID` in `src/audience.ts`;
   a **blank** value means "no officer channel", which makes the Worker serve
   **nothing** (fail-closed) rather than guess. Verify it with `/audiences`.
-- `DRIVE_GALLERY_FOLDER_ID` — id of the Drive folder whose images make up
+- `DRIVE_GALLERY_FOLDER_ID` - id of the Drive folder whose images make up
   `/gallery`. See "Gallery: images from Google Drive".
-- `GOOGLE_SERVICE_ACCOUNT_EMAIL` — the service account's `client_email`. Not a
+- `GOOGLE_SERVICE_ACCOUNT_EMAIL` - the service account's `client_email`. Not a
   secret; it is the address the folder is shared with.
 
 Set via `wrangler secret put` (secret, never committed):
 
-- `DISCORD_BOT_TOKEN` — the Discord bot's token.
-- `GOOGLE_PRIVATE_KEY` — the service account's PEM private key. Either literal
+- `DISCORD_BOT_TOKEN` - the Discord bot's token.
+- `DISCORD_CLIENT_SECRET` - the Discord OAuth2 application client secret (used for `/manage/auth/callback`).
+- `SESSION_SECRET` - HMAC key signing stateless session and OAuth state tokens.
+- `GOOGLE_PRIVATE_KEY` - the service account's PEM private key. Either literal
   newlines or `\n` escapes are accepted.
-- `GALLERY_SYNC_TOKEN` — optional. Enables `POST /manage/gallery/sync` for CI or
+- `GALLERY_SYNC_TOKEN` - optional. Enables `POST /manage/gallery/sync` for CI or
   an operator. Unset disables the route (fail closed).
 
 ## Gallery: images from Google Drive
@@ -1038,7 +1084,9 @@ permanently. This section is the operational summary; the design rationale is in
 
 One message per event, posted by the bot, in an officer-only text channel. Each
 message has a marker line, a readable YAML block for humans, and a JSON record
-that is the actual data:
+that is the actual data. Both blocks are written into the message `content`
+(the primary copy, capped at Discord's 2,000-char content limit so stripped
+embeds cannot hide records) and mirrored into an embed:
 
 ```text
 <!-- autoboat-archive:v1 -->
@@ -1165,7 +1213,7 @@ after the fact.
 | `/archive/health` says `seeded: false` | Seed never ran, or ran and did not verify. Re-run `POST /manage/archive/seed`. |
 | `authoritative: false` with `configured: true, seeded: true` | `OFFICERS_CHANNEL_ID` is blank, so classification is off. |
 | Seed returns 409 with a `missing` list | A post or edit failed (usually permissions). Grant `Send Messages`/`Manage Messages` and re-run. |
-| Seed returns 409 with `tooLarge` | An event's record exceeds Discord's 4096-char embed limit. The event is skipped, never truncated. |
+| Seed returns 409 with `tooLarge` | An event's message exceeds Discord's 2000-char `content` limit (or 4096-char embed limit). The event is skipped, never truncated. |
 | `lastError` mentions `403` | The bot cannot read or write the channel. Check the channel overwrites. |
 
 ## KV write budget

@@ -1,5 +1,5 @@
 import { rrulestr } from "rrule";
-import { type DiscordRecurrenceRule, formatRecurrenceRule } from "../../../worker/src/recurrence";
+import { type DiscordRecurrenceRule, formatRecurrenceRule, withUntil } from "../../../worker/src/recurrence";
 
 /**
  * Tests for the Worker's Discord-recurrence -> RFC 5545 RRULE conversion.
@@ -140,5 +140,34 @@ describe("formatRecurrenceRule", () => {
         );
         // Every Friday in October 2026: the 2nd, 9th, 16th, 23rd, and 30th.
         expect(occurrences.map((d) => d.getUTCDate())).toEqual([2, 9, 16, 23, 30]);
+    });
+});
+
+describe("withUntil", () => {
+    it("appends UNTIL to an unbounded rule", () => {
+        expect(withUntil("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE", "20261210T045959Z")).toBe(
+            "FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261210T045959Z",
+        );
+    });
+
+    it("leaves a rule that already carries UNTIL alone", () => {
+        // Discord's own end is the server's statement about the series; a
+        // description line must not extend it.
+        const bounded = "FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;UNTIL=20261103T230000Z";
+        expect(withUntil(bounded, "20261210T045959Z")).toBe(bounded);
+    });
+
+    it("returns the rule unchanged when there is no bound", () => {
+        expect(withUntil("FREQ=WEEKLY", null)).toBe("FREQ=WEEKLY");
+        expect(withUntil(null, "20261210T045959Z")).toBeNull();
+    });
+
+    it("produces a body rrule expands only up to the bound", () => {
+        const body = withUntil("FREQ=WEEKLY;INTERVAL=1;BYDAY=WE", "20261210T045959Z");
+        const rule = rrulestr(`RRULE:${body}`, { dtstart: new Date("2026-12-02T23:00:00.000Z") });
+        const dates = rule
+            .between(new Date("2026-11-01T00:00:00Z"), new Date("2027-02-01T00:00:00Z"), true)
+            .map((d) => d.toISOString().slice(0, 10));
+        expect(dates).toEqual(["2026-12-02", "2026-12-09"]);
     });
 });

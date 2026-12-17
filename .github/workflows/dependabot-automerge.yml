@@ -20,9 +20,7 @@ on:
     pull_request_target:
         types: [opened]
 
-permissions:
-    pull-requests: write
-    contents: write
+permissions: {}
 
 jobs:
     enable-auto-merge:
@@ -31,6 +29,10 @@ jobs:
         # model, so Dependabot code changes can't steal secrets.
         if: github.actor == 'dependabot[bot]'
         runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            pull-requests: write
+            contents: write
         steps:
             - name: Enable auto-merge (squash) for Dependabot PR
               env:

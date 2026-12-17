@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import GalleryUpload from "../components/GalleryUpload";
 import ImageModal from "../components/ImageModal";
-import { loadSession, ManageError, type ManageSession } from "../lib/eventManage";
+import { clearSession, loadSession, ManageError, type ManageSession, subscribeSession } from "../lib/eventManage";
 import {
     type GalleryImage as DriveImage,
     fetchGalleryManifest,
@@ -83,6 +83,7 @@ export default function Gallery() {
      * value only the click handler reads.
      */
     const lastDragEndRef = useRef(0);
+    const saveSeqRef = useRef(0);
     /**
      * Set while a reorder save is in flight.
      *
@@ -92,11 +93,7 @@ export default function Gallery() {
      */
     const [savingOrder, setSavingOrder] = useState(false);
 
-    useEffect(() => {
-        const sync = () => setSession(loadSession());
-        globalThis.addEventListener?.("focus", sync);
-        return () => globalThis.removeEventListener?.("focus", sync);
-    }, []);
+    useEffect(() => subscribeSession(() => setSession(loadSession())), []);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -161,7 +158,8 @@ export default function Gallery() {
 
     const tiles = useMemo(() => {
         const drive: DriveImage[] = manifest?.images ?? [];
-        return buildGalleryTiles(drive, ALL_GALLERY_IMAGES, galleryImageUrl);
+        const built = buildGalleryTiles(drive, ALL_GALLERY_IMAGES, galleryImageUrl);
+        return applyTileOrder(built, manifest?.order ?? []);
     }, [manifest]);
 
     const statusNote = manifest ? galleryStatusNote(manifest.pending, manifest.warning) : null;
@@ -238,7 +236,8 @@ export default function Gallery() {
             refresh();
         } catch (err) {
             if (err instanceof ManageError && err.status === 401) {
-                // Dead token: stop offering the action rather than retrying it.
+                // Dead token: clear everywhere so sibling controls stay in sync.
+                clearSession();
                 setSession(null);
             }
             setHideError(err instanceof Error ? err.message : "Could not remove that photo.");
@@ -266,23 +265,28 @@ export default function Gallery() {
             // Tile keys, not Drive ids: the curated photos have no Drive id, and
             // an id-only sequence is why some images could not be reordered.
             const keys = tileKeysOf(next);
+            const seq = ++saveSeqRef.current;
             setPendingOrder(keys);
             setOrderError(null);
             setSavingOrder(true);
 
             saveGalleryOrder(session, keys)
                 .then(() => {
+                    if (saveSeqRef.current !== seq) return;
                     // Refetch so the manifest (and therefore every other viewer)
                     // reflects the new order, then drop the local override.
                     refresh();
                 })
                 .catch((err: unknown) => {
+                    if (saveSeqRef.current !== seq) return;
                     // Roll back to the server's order: showing a saved-looking
                     // arrangement that was not stored is worse than a jump.
                     setPendingOrder(null);
                     setOrderError(err instanceof Error ? err.message : "Could not save the new order.");
                 })
-                .finally(() => setSavingOrder(false));
+                .finally(() => {
+                    if (saveSeqRef.current === seq) setSavingOrder(false);
+                });
         },
         [renderedTiles, session, refresh],
     );
@@ -334,7 +338,7 @@ export default function Gallery() {
                 {/* Only an officer can reorder, so only an officer is told they
                     can. Showing this to a visitor would advertise a control that
                     does nothing. */}
-                {session && driveCount > 1 && (
+                {session && renderedTiles.length > 1 && (
                     <p className="gallery-status gallery-status--hint" role="note">
                         <GripVertical size={14} aria-hidden="true" />
                         Drag a photo to reorder the gallery.
@@ -523,13 +527,30 @@ function CopyLinkButton({ photoId }: { photoId: string }) {
     // Reset when the lightbox moves to a different photo, or the label would say
     // "Link copied" for a photo that was never copied.
     useEffect(() => {
+        if (revertRef.current) {
+            clearTimeout(revertRef.current);
+            revertRef.current = null;
+        }
         setLabel("Copy link");
     }, [photoId]);
 
     const copy = useCallback(async () => {
         const url = galleryPermalinkUrl(photoId, SITE_URL);
         try {
-            await navigator.clipboard.writeText(url);
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(url);
+            } else {
+                const textarea = document.createElement("textarea");
+                textarea.value = url;
+                textarea.setAttribute("readonly", "");
+                textarea.style.position = "fixed";
+                textarea.style.opacity = "0";
+                document.body.appendChild(textarea);
+                textarea.select();
+                const ok = document.execCommand("copy");
+                document.body.removeChild(textarea);
+                if (!ok) throw new Error("copy failed");
+            }
             setLabel("Link copied");
         } catch {
             setLabel("Copy failed");
