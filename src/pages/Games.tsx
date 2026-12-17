@@ -21,7 +21,7 @@ export const GAMES: PageCardLink[] = [
         to: "/games/word-guess",
         title: "Word Guess",
         description:
-            "A Wordle-style word puzzle: guess the hi dden five-letter word in six tries, with color clues after every guess.",
+            "A Wordle-style word puzzle: guess the hidden five-letter word in six tries, with color clues after every guess.",
     },
     {
         to: "/games/block-drop",
