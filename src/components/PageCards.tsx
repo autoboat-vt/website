@@ -25,6 +25,11 @@ export interface PageCardLink {
      * treated as an in-app path.
      */
     external?: boolean;
+    /**
+     * Optional short stat line shown above the CTA (e.g. a saved best score or
+     * streak). Rendered as a pill so it is not confused with the description.
+     */
+    badge?: string;
 }
 
 /** Shared card styling so the internal and external branches cannot drift. */
@@ -41,6 +46,7 @@ function PageCard({ page }: { page: PageCardLink }) {
         <>
             <h3 className="m-0 font-heading text-xl font-extrabold">{page.title}</h3>
             <p className="m-0 text-[0.95rem] leading-relaxed text-hovercolor">{page.description}</p>
+            {page.badge && <span className="page-card__badge">{page.badge}</span>}
             {/* The maroon fill + white text matches the Header nav pill and the
                 Home page buttons. NOTE: the `hover:*` utilities are load-bearing
                 -- the shared `.btn:hover` rule flips the fill to

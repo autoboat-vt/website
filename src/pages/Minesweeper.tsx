@@ -1,3 +1,4 @@
+import { GamePageShell } from "../components/games/GamePageShell";
 import Minesweeper from "../components/games/Minesweeper";
 
 /**
@@ -9,9 +10,9 @@ import Minesweeper from "../components/games/Minesweeper";
  */
 export default function MinesweeperPage() {
     return (
-        <section className="section mx-auto grid max-w-275 gap-6 px-4 py-10">
+        <GamePageShell>
             <h1 className="sr-only">Minesweeper</h1>
             <Minesweeper />
-        </section>
+        </GamePageShell>
     );
 }

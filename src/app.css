@@ -3414,6 +3414,78 @@
        on-screen controls only. Colors come from theme tokens or the VT palette
        so both themes work. */
 
+    /* Game chrome shared by the hub and the four game pages. The breadcrumb is
+       a small back link above the game; the toolbar holds a game's secondary
+       controls (sound toggle, mode switch, stats chips) in one wrapping row. */
+    .game-breadcrumb {
+        display: flex;
+        justify-content: flex-start;
+    }
+
+    .game-breadcrumb__link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        font-family: var(--font-heading);
+        font-size: 0.9rem;
+        font-weight: 600;
+        color: var(--color-hovercolor);
+        text-decoration: none;
+        border-radius: 0.375rem;
+        padding: 0.25rem 0.375rem;
+        margin-left: -0.375rem;
+    }
+
+    .game-breadcrumb__link:hover {
+        color: var(--color-fontcolor);
+        text-decoration: underline;
+        text-decoration-color: var(--color-accent);
+        text-decoration-thickness: 1px;
+        text-underline-offset: 3px;
+    }
+
+    .game-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+    }
+
+    .game-toolbar__chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.25rem 0.625rem;
+        border: 1px solid var(--color-cardborder);
+        border-radius: 999px;
+        background-color: var(--color-card);
+        font-family: var(--font-heading);
+        font-size: 0.85rem;
+        font-weight: 700;
+        color: var(--color-fontcolor);
+    }
+
+    .game-toolbar__chip-label {
+        font-weight: 500;
+        color: var(--color-hovercolor);
+    }
+
+    .page-card__badge {
+        align-self: flex-start;
+        display: inline-flex;
+        align-items: center;
+        padding: 0.125rem 0.625rem;
+        border: 1px solid var(--color-cardborder);
+        border-radius: 999px;
+        background-color: var(--color-card);
+        font-family: var(--font-heading);
+        font-size: 0.8rem;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        color: var(--color-hovercolor);
+    }
+
     .word-guess {
         /* Tile size follows the viewport so the board fills a desktop window
            instead of sitting at a fixed 48px in the middle of it. The floor is

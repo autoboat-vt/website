@@ -1,3 +1,4 @@
+import { GamePageShell } from "../components/games/GamePageShell";
 import TwentyFortyEight from "../components/games/TwentyFortyEight";
 
 /**
@@ -9,9 +10,9 @@ import TwentyFortyEight from "../components/games/TwentyFortyEight";
  */
 export default function TwentyFortyEightPage() {
     return (
-        <section className="section mx-auto grid max-w-275 gap-6 px-4 py-10">
+        <GamePageShell>
             <h1 className="sr-only">2048</h1>
             <TwentyFortyEight />
-        </section>
+        </GamePageShell>
     );
 }

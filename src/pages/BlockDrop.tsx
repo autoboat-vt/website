@@ -1,4 +1,5 @@
 import BlockDrop from "../components/games/BlockDrop";
+import { GamePageShell } from "../components/games/GamePageShell";
 
 /**
  * Block Drop page (`/games/block-drop`), a Tetris-style falling-block game.
@@ -9,9 +10,9 @@ import BlockDrop from "../components/games/BlockDrop";
  */
 export default function BlockDropPage() {
     return (
-        <section className="section mx-auto grid max-w-275 gap-6 px-4 py-10">
+        <GamePageShell>
             <h1 className="sr-only">Block Drop</h1>
             <BlockDrop />
-        </section>
+        </GamePageShell>
     );
 }

@@ -1,3 +1,4 @@
+import { GamePageShell } from "../components/games/GamePageShell";
 import WordGuess from "../components/games/WordGuess";
 
 /**
@@ -9,9 +10,9 @@ import WordGuess from "../components/games/WordGuess";
  */
 export default function WordGuessPage() {
     return (
-        <section className="section mx-auto grid max-w-275 gap-6 px-4 py-10">
+        <GamePageShell>
             <h1 className="sr-only">Word Guess</h1>
             <WordGuess />
-        </section>
+        </GamePageShell>
     );
 }
