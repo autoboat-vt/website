@@ -270,7 +270,7 @@ Tailwind v4's layer order is `theme, base, utilities`; `@layer components` in `s
 - `"jsx": "react-jsx"` — automatic runtime (no `import React`).
 - `"isolatedModules": true` + `"moduleDetection": "force"` — every file is a module; required for SWC/Vite per-file transpilation.
 - `"include": ["src", "vite.config.ts"]` — `external/`, `scripts/`, `public/` are NOT typechecked.
-- `tsconfig.app.json` extends `tsconfig.json` and excludes `src/test/worker` so CI (`.github/workflows/build.yml`) and pre-deploy checks run `./node_modules/.bin/tsc -p tsconfig.app.json --noEmit` on `src/` without breaking `tsconfig.json` `"types": []`.
+- `"exclude": ["src/test/worker"]` — the Worker tests import `worker/src/*`, which needs `@cloudflare/workers-types` (loaded only by `worker/tsconfig.json`). The exclusion keeps `tsc --noEmit` on this config green while the Worker gets its own typecheck (`cd worker && tsc --noEmit`). NOTE: that means `src/test/worker` is typechecked by neither config; the Worker suite relies on Jest's SWC transform (which does not typecheck) plus the shared modules being covered from `worker/src`.
 
 ### Biome config (`biome.json`)
 
@@ -286,7 +286,7 @@ Tailwind v4's layer order is `theme, base, utilities`; `@layer components` in `s
 - Dev server runs on port 3000 with `open: true`.
 - Plugins: `@vitejs/plugin-react` + `@tailwindcss/vite` (Tailwind v4 CSS-first, no `tailwind.config.js`).
 - `define` maps `globalThis.__VITE_TELEMETRY_URL__` from `process.env.VITE_TELEMETRY_URL` at build time. Source reads `globalThis`, not `import.meta.env`, so Jest can polyfill it — `import.meta` is syntax (can't be polyfilled in Jest's CJS runtime). `telemetry.ts` declares `global var __VITE_TELEMETRY_URL__: string | undefined`.
-- No `tsc` in the Vite build -- TypeScript errors won't fail `bun run build` directly, though CI (`build.yml`) runs `bun run check`, `tsc -p tsconfig.app.json --noEmit`, worker `check` + `tsc --noEmit`, `bun run test`, and `bun run build`.
+- No `tsc` in the Vite build -- TypeScript errors won't fail `bun run build` directly, though CI (`build.yml`) runs `bun run check`, `tsc --noEmit`, worker `check` + `tsc --noEmit`, `bun run test`, and `bun run build`.
 - `scripts/spa-fallback.mjs` runs as a post-build step (see `package.json` `build` script) to copy `dist/index.html` to each route path for S3 SPA routing.
 - **Routes are code-split** (`src/App.tsx`): every page except `Home` is `lazy()` + a single `<Suspense>` around `<Routes>`. WARNING: **Keep `Home` eager.** It is both the landing page and the `*` fallback, so splitting it adds a round trip before the first paint and the prerendered HTML already carries its content. Before the split the app shipped one 546 kB chunk (Leaflet + calendar + event UI on every page); first load is now ~324 kB raw / ~95 kB gzip. The largest remaining chunk is `index` (~248 kB, React + router) plus `TileLayer` (~153 kB, Leaflet, only pulled in by `/live`).
 - WARNING: **`src/test/lib/seo.test.ts` regex-parses route paths out of `src/App.tsx`** to check them against `src/lib/seoRoutes.json`. It cannot tell prose from JSX, so a literal path attribute in a comment becomes a phantom route and the sync test fails. Keep each `<Route>` on one line with `path` first, and never write an example route in a comment there.

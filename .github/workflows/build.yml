@@ -111,7 +111,7 @@ jobs:
         run: bun run check
 
       - name: Typecheck app
-        run: ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit
+        run: ./node_modules/.bin/tsc --noEmit
 
       - name: Check and typecheck worker
         run: (cd worker && bun run check && ../node_modules/.bin/tsc --noEmit)

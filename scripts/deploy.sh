@@ -100,7 +100,7 @@ else
     fi
     echo "==> Running pre-deploy checks (lint, typecheck, test)"
     bun run check
-    ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit
+    ./node_modules/.bin/tsc --noEmit
     (cd "$SOURCE_ROOT/worker" && bun run check && ../node_modules/.bin/tsc --noEmit)
     bun run test
 fi
