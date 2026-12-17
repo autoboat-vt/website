@@ -1779,6 +1779,7 @@
         border-top: 1px solid var(--color-cardborder);
     }
     .event-modal__delete {
+        justify-self: center;
         color: var(--color-cancelled);
     }
     /* Destructive confirmation. Impact Orange is the brand's sanctioned
