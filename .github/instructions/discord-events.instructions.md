@@ -849,16 +849,17 @@ fresh cache hit makes no Discord call at all. Because the read path can write,
 the same three rules and the audience guard must gate it.
 
 WARNING: **Recorded message ids stop a blind channel read from re-posting the
-archive.** A read that returns nothing (or fewer messages than the cache's
-`messageIds` records) is "the bot cannot read this channel", not "every message
-is unreadable": the known ids are trusted as archived, `usedKnownIds` is
-reported, and `/archive/health` `readProbe` shows what a live read actually
-sees. An empty read with known ids computes the diff from the cache and disables
-deletes (`allowDeletes: false`). Only a read that demonstrably works (at least
-one parseable message) plus a known id missing from it identifies that message
-as unreadable and repairs it (delete + re-post in the current format; the seed
-passes `repairUnreadable: false` because it only adds). Without the known-id
-floor the channel filled with duplicate re-posts on every reconcile.
+archive.** A read that returns nothing while the cache records `messageIds` is
+"the bot cannot read this channel", not "every message is unreadable": the known
+ids are trusted as archived, `usedKnownIds` is reported, and `/archive/health`
+`readProbe` shows what a live read actually sees. An empty read with known ids
+computes the diff from the cache and disables deletes (`allowDeletes: false`).
+Only a read that demonstrably works (at least one parseable message) can prove a
+specific recorded id's message is missing or unreadable; that message is then
+repaired (delete + re-post in the current format). The seed never runs repair --
+it calls `applyArchiveDiff` directly with `allowDeletes: false` and only adds.
+Without the known-id floor the channel filled with duplicate re-posts on every
+reconcile.
 
 WARNING: **YAML is display only; JSON is the record.** Each message carries a
 readable YAML block officers read and a JSON block the reconciler parses. Do not
