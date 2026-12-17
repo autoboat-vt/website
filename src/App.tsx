@@ -26,14 +26,18 @@ import Home from "./pages/Home";
  * prose from JSX, so an example becomes a phantom route and the sync test fails.
  */
 const Calendar = lazy(() => import("./pages/Calendar"));
+const BlockDropPage = lazy(() => import("./pages/BlockDrop"));
 const Fleet = lazy(() => import("./pages/Fleet"));
 const Gallery = lazy(() => import("./pages/Gallery"));
 const LiveMap = lazy(() => import("./pages/LiveMap"));
 const Metrics = lazy(() => import("./pages/Metrics"));
+const MinesweeperPage = lazy(() => import("./pages/Minesweeper"));
 const Officers = lazy(() => import("./pages/Officers"));
 const OtherPages = lazy(() => import("./pages/OtherPages"));
 const OurTeam = lazy(() => import("./pages/OurTeam"));
 const Sponsors = lazy(() => import("./pages/Sponsors"));
+const TwentyFortyEightPage = lazy(() => import("./pages/TwentyFortyEight"));
+const WordGuessPage = lazy(() => import("./pages/WordGuess"));
 
 /**
  * Shown while a route's chunk loads.
@@ -150,6 +154,10 @@ export default function App() {
                             <Route path="/gallery/:photoId" element={<Gallery />} />
                             <Route path="/live" element={<LiveMap />} />
                             <Route path="/metrics" element={<Metrics />} />
+                            <Route path="/games/word-guess" element={<WordGuessPage />} />
+                            <Route path="/games/block-drop" element={<BlockDropPage />} />
+                            <Route path="/games/2048" element={<TwentyFortyEightPage />} />
+                            <Route path="/games/minesweeper" element={<MinesweeperPage />} />
                             <Route path="/calendar/officers" element={<Officers />} />
                             <Route path="*" element={<Home />} />
                         </Routes>

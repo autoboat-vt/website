@@ -85,6 +85,38 @@
             "indexable": true
         },
         {
+            "path": "/games/word-guess",
+            "title": "Word Guess | AutoBoat",
+            "description": "Play Word Guess, an AutoBoat word puzzle: guess the hidden five-letter word in six tries with color clues after each guess.",
+            "changefreq": "monthly",
+            "priority": "0.4",
+            "indexable": true
+        },
+        {
+            "path": "/games/block-drop",
+            "title": "Block Drop | AutoBoat",
+            "description": "Play Block Drop, an AutoBoat falling-block game: stack the pieces, fill rows to clear them, and keep the stack off the floor.",
+            "changefreq": "monthly",
+            "priority": "0.4",
+            "indexable": true
+        },
+        {
+            "path": "/games/2048",
+            "title": "2048 | AutoBoat",
+            "description": "Play 2048 on AutoBoat: slide and merge numbered tiles on a 4x4 grid until you build the 2048 tile. Best score is saved.",
+            "changefreq": "monthly",
+            "priority": "0.4",
+            "indexable": true
+        },
+        {
+            "path": "/games/minesweeper",
+            "title": "Minesweeper | AutoBoat",
+            "description": "Play Minesweeper on AutoBoat: clear a 9x9 grid of ten hidden mines using the number clues. The first click is always safe.",
+            "changefreq": "monthly",
+            "priority": "0.4",
+            "indexable": true
+        },
+        {
             "path": "/calendar/officers",
             "title": "Officers Calendar | AutoBoat",
             "description": "Officer-only calendar for the AutoBoat at Virginia Tech design team.",

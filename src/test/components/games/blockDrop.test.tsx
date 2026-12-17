@@ -1,0 +1,364 @@
+import { render, screen } from "@testing-library/react";
+import BlockDrop, {
+    type ActivePiece,
+    type Cells,
+    COLS,
+    clearLines,
+    collides,
+    dropInterval,
+    type GameState,
+    levelFor,
+    makeBag,
+    mergePiece,
+    ROTATIONS,
+    ROWS,
+    rotateCells,
+    scoreLines,
+    stepGravity,
+} from "../../../components/games/BlockDrop";
+
+/**
+ * Tests for Block Drop (falling-blocks game).
+ *
+ * The load-bearing properties this suite pins:
+ *
+ *  1. ROTATION TABLE: `ROTATIONS` is precomputed at module load. If the
+ *     normalization or the rotate function drifts, every piece renders and
+ *     collides wrong with no error -- wall checks silently break.
+ *  2. COLLISION SEMANTICS: cells above the top (negative row) collide only
+ *     with walls, never with the board, or a fresh spawn over a partial stack
+ *     would immediately lock and the game would be unplayable.
+ *  3. LOCK + CLEAR + SCORE CHAIN: stepGravity ties gravity, locking, line
+ *     clearing, leveling, and queue refill into one state transition. These
+ *     tests construct GameState by hand because the module keeps its
+ *     fresh-state helpers private.
+ *  4. QUEUE IMMUTABILITY: stepGravity must not mutate the state it was given
+ *     (React updaters must be pure; StrictMode double-invokes them, and a
+ *     mutated queue would consume a piece twice).
+ */
+
+/** Empty board: flat ROWS*COLS array of zeros. */
+function emptyBoard(): number[] {
+    return new Array<number>(ROWS * COLS).fill(0);
+}
+
+/** A piece at rotation 0 placed at the given row/col. */
+function piece(pieceIdx: number, row: number, col: number): ActivePiece {
+    return { piece: pieceIdx, rotation: 0, row, col };
+}
+
+/** Builds a GameState with the given board, current piece, and queue. */
+function state(board: number[], current: ActivePiece | null, nextQueue: number[]): GameState {
+    return { board, current, nextQueue, score: 0, lines: 0, level: 1, over: false };
+}
+
+describe("rotateCells", () => {
+    test("rotates 90 degrees clockwise around the origin", () => {
+        // [r, c] -> [c, -r]. Inputs with nonzero rows avoid JS -0, which the
+        // raw rotation returns for 0-valued coordinates (normalization in the
+        // ROTATIONS table is what cleans that up for real pieces).
+        expect(rotateCells([[2, 1]])).toEqual([[1, -2]]);
+        expect(rotateCells([[1, 3]])).toEqual([[3, -1]]);
+    });
+
+    test("four rotations return to the original cell set", () => {
+        const original: Cells = [
+            [0, 1],
+            [1, 1],
+            [2, 1],
+        ];
+        let cells: Cells = original;
+        for (let i = 0; i < 4; i++) cells = rotateCells(cells);
+        const key = (cs: Cells) =>
+            cs
+                .map(([r, c]) => `${r},${c}`)
+                .sort()
+                .join(" ");
+        expect(key(cells)).toBe(key(original));
+    });
+});
+
+describe("ROTATIONS table", () => {
+    test("every piece has exactly 4 rotation states", () => {
+        for (const states of ROTATIONS) {
+            expect(states).toHaveLength(4);
+        }
+    });
+
+    test("every rotation is normalized to non-negative offsets", () => {
+        for (const states of ROTATIONS) {
+            for (const cells of states) {
+                for (const [r, c] of cells) {
+                    expect(r).toBeGreaterThanOrEqual(0);
+                    expect(c).toBeGreaterThanOrEqual(0);
+                }
+            }
+        }
+    });
+
+    test("each rotation state has exactly 4 cells", () => {
+        for (const states of ROTATIONS) {
+            for (const cells of states) {
+                expect(cells).toHaveLength(4);
+            }
+        }
+    });
+
+    test("O piece rotations are all identical", () => {
+        const oStates = ROTATIONS[1] ?? [];
+        const key = (cells: Cells) =>
+            cells
+                .map(([r, c]) => `${r},${c}`)
+                .sort()
+                .join(" ");
+        const first = key(oStates[0] ?? []);
+        for (const cells of oStates) {
+            expect(key(cells)).toBe(first);
+        }
+    });
+
+    test("I piece has distinct horizontal and vertical states", () => {
+        const iStates = ROTATIONS[0] ?? [];
+        const key = (cells: Cells) =>
+            cells
+                .map(([r, c]) => `${r},${c}`)
+                .sort()
+                .join(" ");
+        const keys = iStates.map(key);
+        expect(new Set(keys).size).toBe(2); // horizontal + vertical, twice each
+    });
+});
+
+describe("collides", () => {
+    test("left wall", () => {
+        // O piece at col -1 puts a cell at column -1.
+        expect(collides(emptyBoard(), piece(1, 5, -1))).toBe(true);
+    });
+
+    test("right wall", () => {
+        // I piece at rotation 0 spans 4 columns; at col COLS-3 it overflows.
+        expect(collides(emptyBoard(), piece(0, 5, COLS - 3))).toBe(true);
+    });
+
+    test("floor", () => {
+        // Any piece pushed past the last row.
+        expect(collides(emptyBoard(), piece(1, ROWS, 0))).toBe(true);
+    });
+
+    test("stacked blocks", () => {
+        const board = emptyBoard();
+        const bottomRow = (ROWS - 1) * COLS;
+        for (let c = 0; c < COLS; c++) board[bottomRow + c] = 1;
+        // O piece one row above the full bottom row.
+        expect(collides(board, piece(1, ROWS - 2, 0))).toBe(true);
+    });
+
+    test("free space does not collide", () => {
+        expect(collides(emptyBoard(), piece(2, 5, 4))).toBe(false);
+    });
+
+    test("cells above the top do not collide with the board, only walls", () => {
+        const board = emptyBoard();
+        const topRow = 0;
+        for (let c = 0; c < COLS; c++) board[topRow + c] = 1;
+        // A piece entirely above row 0 sees the filled top row only through
+        // its negative-row cells, which must be ignored by the stack check.
+        expect(collides(board, piece(1, -2, 4))).toBe(false);
+        // ...but the wall check still applies to those same cells.
+        expect(collides(board, piece(1, -2, -1))).toBe(true);
+    });
+});
+
+describe("mergePiece", () => {
+    test("writes 1-based piece ids into the flat board", () => {
+        const board = emptyBoard();
+        // T piece is index 2, so its cells hold id 3.
+        const merged = mergePiece(board, piece(2, 5, 4));
+        const cells = ROTATIONS[2]?.[0] ?? [];
+        for (const [dr, dc] of cells) {
+            expect(merged[(5 + dr) * COLS + (4 + dc)]).toBe(3);
+        }
+        expect(merged.filter((cell) => cell === 3)).toHaveLength(4);
+    });
+
+    test("does not mutate the input board", () => {
+        const board = emptyBoard();
+        mergePiece(board, piece(2, 5, 4));
+        expect(board.every((cell) => cell === 0)).toBe(true);
+    });
+
+    test("negative-row cells are skipped without throwing", () => {
+        expect(() => mergePiece(emptyBoard(), piece(2, -2, 4))).not.toThrow();
+    });
+});
+
+describe("clearLines", () => {
+    test("removes full rows and prepends empties", () => {
+        const board = emptyBoard();
+        const bottomRow = (ROWS - 1) * COLS;
+        for (let c = 0; c < COLS; c++) board[bottomRow + c] = 1;
+        const result = clearLines(board);
+        expect(result.cleared).toBe(1);
+        expect(result.board).toHaveLength(ROWS * COLS);
+        // The full row is gone and an empty row is prepended; rows above
+        // shift down by one (old row ROWS-2 is now at ROWS-1).
+        expect(result.board.filter((cell) => cell === 1)).toHaveLength(0);
+        expect(result.board[bottomRow + 0]).toBe(0);
+        expect(result.board[0]).toBe(0);
+    });
+
+    test("partial rows are kept", () => {
+        const board = emptyBoard();
+        const bottomRow = (ROWS - 1) * COLS;
+        for (let c = 0; c < COLS; c++) board[bottomRow + c] = 1;
+        board[bottomRow] = 0; // one gap: not a full line
+        const result = clearLines(board);
+        expect(result.cleared).toBe(0);
+        expect(result.board).toEqual(board);
+    });
+
+    test("clears multiple full rows", () => {
+        const board = emptyBoard();
+        for (const r of [ROWS - 1, ROWS - 2, ROWS - 3]) {
+            for (let c = 0; c < COLS; c++) board[r * COLS + c] = 2;
+        }
+        const result = clearLines(board);
+        expect(result.cleared).toBe(3);
+        expect(result.board.filter((cell) => cell === 2)).toHaveLength(0);
+    });
+});
+
+describe("scoring and levels", () => {
+    test("scoreLines uses the classic line-value table", () => {
+        expect(scoreLines(0, 1)).toBe(0);
+        expect(scoreLines(1, 1)).toBe(100);
+        expect(scoreLines(2, 1)).toBe(300);
+        expect(scoreLines(3, 1)).toBe(500);
+        expect(scoreLines(4, 1)).toBe(800);
+        expect(scoreLines(5, 1)).toBe(0); // beyond the table: impossible, but 0
+    });
+
+    test("scoreLines scales with level", () => {
+        expect(scoreLines(1, 2)).toBe(200);
+        expect(scoreLines(4, 3)).toBe(2400);
+    });
+
+    test("levelFor steps every 10 lines", () => {
+        expect(levelFor(0)).toBe(1);
+        expect(levelFor(9)).toBe(1);
+        expect(levelFor(10)).toBe(2);
+        expect(levelFor(19)).toBe(2);
+        expect(levelFor(20)).toBe(3);
+    });
+
+    test("dropInterval floors at 80ms", () => {
+        expect(dropInterval(1)).toBe(1000);
+        expect(dropInterval(2)).toBe(910);
+        expect(dropInterval(11)).toBe(100);
+        expect(dropInterval(50)).toBe(80);
+    });
+});
+
+describe("makeBag", () => {
+    test("identity shuffle yields the seven piece indices in order", () => {
+        expect(makeBag((items) => items)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    });
+
+    test("contains each piece exactly once", () => {
+        const bag = makeBag();
+        expect([...bag].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    });
+});
+
+describe("stepGravity", () => {
+    test("lowers the piece one row when space is free", () => {
+        const before = state(emptyBoard(), piece(2, 5, 4), [0, 1]);
+        const after = stepGravity(before);
+        expect(after.current?.row).toBe(6);
+        expect(after.current?.col).toBe(4);
+        expect(after.current?.piece).toBe(2);
+        expect(after.board).toEqual(before.board);
+    });
+
+    test("locks at the floor and pulls the next piece", () => {
+        const board = emptyBoard();
+        const before = state(board, piece(1, ROWS - 2, 0), [2, 3]);
+        const after = stepGravity(before);
+        expect(after.current).not.toBeNull();
+        expect(after.current?.piece).toBe(2); // first queue entry spawned
+        expect(after.lines).toBe(0);
+        expect(after.score).toBe(0);
+        // O piece (id 2) landed on the bottom two rows, columns 0-1.
+        expect(after.board[(ROWS - 1) * COLS + 0]).toBe(2);
+        expect(after.board[(ROWS - 1) * COLS + 1]).toBe(2);
+        expect(after.board[(ROWS - 2) * COLS + 0]).toBe(2);
+        expect(after.board[(ROWS - 2) * COLS + 1]).toBe(2);
+    });
+
+    test("locking a completed row clears and scores it", () => {
+        const board = emptyBoard();
+        const bottomRow = (ROWS - 1) * COLS;
+        for (let c = 0; c < COLS; c++) board[bottomRow + c] = 1;
+        // Leave a 2-wide gap for the O piece, columns 4-5.
+        board[bottomRow + 4] = 0;
+        board[bottomRow + 5] = 0;
+        const before = state(board, piece(1, ROWS - 2, 4), [2, 3]);
+        const after = stepGravity(before);
+        expect(after.lines).toBe(1);
+        expect(after.score).toBe(100);
+        // The O's upper row (ROWS-2) is only partially filled by the piece:
+        // columns 4-5 hold id 2 there and survive the clear, shifted down.
+        // The completed bottom row is gone entirely.
+        expect(after.board.filter((cell) => cell === 1)).toHaveLength(0);
+        expect(after.board.filter((cell) => cell === 2)).toHaveLength(2);
+        // After clearing one row, the old ROWS-2 row now sits at ROWS-1.
+        expect(after.board[(ROWS - 1) * COLS + 4]).toBe(2);
+        expect(after.board[(ROWS - 1) * COLS + 5]).toBe(2);
+    });
+
+    test("game over when the spawn point is blocked", () => {
+        const board = emptyBoard();
+        // Row 1 filled except one gap at column 9 (so the lock below cannot
+        // complete a row -- a clear would prepend an empty row right at the
+        // spawn point and undo the block). The T piece at row 0 already sits
+        // on the stack: lowering collides, so it locks with a cell at (0,4).
+        // The next piece (I, spawn row 0 cols 3-6) then collides with it.
+        for (let c = 0; c < COLS; c++) board[1 * COLS + c] = c === 9 ? 0 : 1;
+        const before = state(board, piece(2, 0, 3), [0, 1]);
+        const after = stepGravity(before);
+        expect(after.over).toBe(true);
+        expect(after.current).toBeNull();
+    });
+
+    test("a finished game is a no-op returning the same reference", () => {
+        const before = state(emptyBoard(), piece(2, 5, 4), [0, 1]);
+        const finished: GameState = { ...before, over: true };
+        expect(stepGravity(finished)).toBe(finished);
+    });
+
+    test("does not mutate the input state's queue", () => {
+        // Regression: refill used to return the same array when the queue was
+        // long enough, and stepGravity's shift() then consumed a piece from
+        // the PREVIOUS state -- a StrictMode double-invocation would eat two.
+        const before = state(emptyBoard(), piece(1, ROWS - 2, 0), [2, 3, 4]);
+        const queueBefore = [...before.nextQueue];
+        stepGravity(before);
+        expect(before.nextQueue).toEqual(queueBefore);
+    });
+
+    test("refills a short queue so two pieces are always upcoming", () => {
+        const before = state(emptyBoard(), piece(1, ROWS - 2, 0), [2]);
+        const after = stepGravity(before);
+        expect(after.nextQueue.length).toBeGreaterThanOrEqual(2);
+        // The O's queue [2] is refilled: piece 2 spawns, and the bag appends.
+        expect(after.current?.piece).toBe(2);
+    });
+});
+
+describe("BlockDrop component", () => {
+    test("renders the start overlay and board before play", () => {
+        render(<BlockDrop />);
+        expect(screen.getByText("Start game")).toBeDefined();
+        expect(screen.getByRole("img", { name: "Block Drop board" })).toBeDefined();
+    });
+});

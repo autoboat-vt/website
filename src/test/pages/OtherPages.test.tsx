@@ -17,12 +17,22 @@ function renderOtherPages() {
 }
 
 /**
- * Every card title, internal and external.
+ * Every card title, internal and external, across both grids.
  *
- * Hoisted so the styling tests below cover the whole grid -- a per-test literal
+ * Hoisted so the styling tests below cover the whole page -- a per-test literal
  * list is exactly how a new card ends up silently exempt from the assertions.
  */
-const CARD_TITLES = ["Live Map", "Calendar", "Gallery", "Server Metrics", "Documentation"];
+const CARD_TITLES = [
+    "Live Map",
+    "Calendar",
+    "Gallery",
+    "Server Metrics",
+    "Documentation",
+    "Word Guess",
+    "Block Drop",
+    "2048",
+    "Minesweeper",
+];
 
 describe("Other Pages page", () => {
     it("links to the Live Map", () => {
@@ -47,6 +57,31 @@ describe("Other Pages page", () => {
         renderOtherPages();
 
         expect(screen.getByText("Server Metrics").closest("a")).toHaveAttribute("href", "/metrics");
+    });
+
+    it("links to each game page", () => {
+        // The games section is the other in-app cluster; a typo in any href
+        // makes a game unreachable except by URL.
+        renderOtherPages();
+
+        const games: Array<[string, string]> = [
+            ["Word Guess", "/games/word-guess"],
+            ["Block Drop", "/games/block-drop"],
+            ["2048", "/games/2048"],
+            ["Minesweeper", "/games/minesweeper"],
+        ];
+        for (const [title, href] of games) {
+            expect(screen.getByText(title).closest("a")).toHaveAttribute("href", href);
+        }
+    });
+
+    it("renders a visible Games section heading", () => {
+        // The two grids need visible section headings or the games cards read
+        // as more of the same list above them.
+        renderOtherPages();
+
+        expect(screen.getByRole("heading", { level: 2, name: "Games" })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { level: 2, name: "Pages" })).toBeInTheDocument();
     });
 
     it("links to the external documentation site", () => {
@@ -78,7 +113,16 @@ describe("Other Pages page", () => {
         // tab.
         renderOtherPages();
 
-        for (const title of ["Live Map", "Calendar", "Gallery", "Server Metrics"]) {
+        for (const title of [
+            "Live Map",
+            "Calendar",
+            "Gallery",
+            "Server Metrics",
+            "Word Guess",
+            "Block Drop",
+            "2048",
+            "Minesweeper",
+        ]) {
             const card = screen.getByText(title).closest("a") as HTMLElement;
             expect(card).not.toHaveAttribute("target");
             expect(card).not.toHaveAttribute("rel");

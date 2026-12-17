@@ -17,6 +17,10 @@ React + TypeScript + Vite site for Virginia Tech's AutoBoat team, styled with Ta
 | `/metrics`     | Server Metrics |
 | `/calendar`    | Calendar      |
 | `/gallery`     | Gallery       |
+| `/games/word-guess` | Word Guess (game) |
+| `/games/block-drop` | Block Drop (game) |
+| `/games/2048` | 2048 (game) |
+| `/games/minesweeper` | Minesweeper (game) |
 
 Per-route `<title>`, description, canonical URL, and social tags all come from
 one file, `src/lib/seoRoutes.json`. Add a route there (and register it in

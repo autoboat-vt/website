@@ -3269,4 +3269,570 @@
         padding: 0.25rem 0.5rem;
         border-radius: 0.375rem;
     }
+
+    /* --- Games ------------------------------------------------------------
+       Styles for the four games linked from /other-pages. Each game page keeps
+       the standard section wrapper; these classes handle the boards, tiles, and
+       on-screen controls only. Colors come from theme tokens or the VT palette
+       so both themes work. */
+
+    .word-guess {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.75rem;
+    }
+
+    .word-guess__board {
+        display: grid;
+        gap: 0.375rem;
+    }
+
+    .word-guess__row {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 0.375rem;
+    }
+
+    .word-guess__tile {
+        display: grid;
+        place-items: center;
+        width: 3rem;
+        height: 3rem;
+        font-family: var(--font-heading);
+        font-size: 1.5rem;
+        font-weight: 800;
+        text-transform: uppercase;
+        border: 2px solid var(--color-cardborder);
+        background-color: transparent;
+        color: var(--color-fontcolor);
+    }
+
+    .word-guess__tile--draft {
+        border-color: var(--color-fontcolor);
+    }
+
+    .word-guess__tile--correct {
+        border-color: var(--vt-teal);
+        background-color: var(--vt-teal);
+        color: #fff;
+    }
+
+    .word-guess__tile--present {
+        border-color: var(--vt-burntOrange);
+        background-color: var(--vt-burntOrange);
+        color: #fff;
+    }
+
+    .word-guess__tile--absent {
+        border-color: var(--vt-hokieStone);
+        background-color: var(--vt-hokieStone);
+        color: #fff;
+    }
+
+    .word-guess__message {
+        min-height: 1.25rem;
+        margin: 0;
+        font-size: 0.875rem;
+        color: var(--color-hovercolor);
+        text-align: center;
+    }
+
+    .word-guess__keyboard {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+        width: 100%;
+        max-width: 26rem;
+    }
+
+    .word-guess__keys {
+        display: flex;
+        justify-content: center;
+        gap: 0.25rem;
+    }
+
+    .word-guess__key {
+        display: grid;
+        place-items: center;
+        min-width: 2rem;
+        height: 2.25rem;
+        padding: 0 0.375rem;
+        font-family: var(--font-heading);
+        font-size: 0.875rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        color: var(--color-fontcolor);
+        background-color: var(--color-card);
+        border: 1px solid var(--color-cardborder);
+        border-radius: 0.375rem;
+        cursor: pointer;
+    }
+
+    .word-guess__key:hover {
+        background-color: var(--color-cardborder);
+    }
+
+    .word-guess__key--correct {
+        background-color: var(--vt-teal);
+        border-color: var(--vt-teal);
+        color: #fff;
+    }
+
+    .word-guess__key--present {
+        background-color: var(--vt-burntOrange);
+        border-color: var(--vt-burntOrange);
+        color: #fff;
+    }
+
+    .word-guess__key--absent {
+        background-color: var(--vt-hokieStone);
+        border-color: var(--vt-hokieStone);
+        color: #fff;
+    }
+
+    .word-guess__key--wide {
+        min-width: 4.5rem;
+    }
+
+    /* --- Block Drop ------------------------------------------------------- */
+
+    .block-drop__layout {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        align-items: flex-start;
+        justify-content: center;
+    }
+
+    .block-drop__board {
+        position: relative;
+        display: grid;
+        gap: 1px;
+        padding: 0.375rem;
+        background-color: var(--color-cardborder);
+        border: 2px solid var(--color-cardborder);
+        border-radius: 0.5rem;
+    }
+
+    .block-drop__row {
+        display: grid;
+        grid-template-columns: repeat(10, 1fr);
+        gap: 1px;
+    }
+
+    .block-drop__cell {
+        width: 1.375rem;
+        height: 1.375rem;
+        background-color: var(--color-card);
+        border-radius: 2px;
+    }
+
+    .block-drop__cell--1 {
+        background-color: var(--vt-teal);
+    }
+
+    .block-drop__cell--2 {
+        background-color: var(--vt-burntOrange);
+    }
+
+    .block-drop__cell--3 {
+        background-color: var(--vt-purple);
+    }
+
+    .block-drop__cell--4 {
+        background-color: var(--vt-impactOrange);
+    }
+
+    .block-drop__cell--5 {
+        background-color: var(--vt-maroon);
+    }
+
+    .block-drop__cell--6 {
+        background-color: var(--vt-turquoise);
+    }
+
+    .block-drop__cell--7 {
+        background-color: var(--vt-pink);
+    }
+
+    .block-drop__overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        background-color: rgb(0 0 0 / 0.65);
+        border-radius: 0.375rem;
+        padding: 1rem;
+    }
+
+    .block-drop__overlay-text {
+        margin: 0;
+        font-family: var(--font-heading);
+        font-weight: 700;
+        color: #fff;
+    }
+
+    .block-drop__side {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+        min-width: 8.5rem;
+    }
+
+    .block-drop__panel {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        padding: 0.5rem 0.75rem;
+        background-color: var(--color-card);
+        border: 1px solid var(--color-cardborder);
+        border-radius: 0.5rem;
+    }
+
+    .block-drop__label {
+        margin: 0;
+        font-size: 0.75rem;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--color-hovercolor);
+    }
+
+    .block-drop__value {
+        margin: 0;
+        font-family: var(--font-heading);
+        font-size: 1.25rem;
+        font-weight: 800;
+        color: var(--color-fontcolor);
+    }
+
+    .block-drop__preview {
+        display: grid;
+        gap: 1px;
+    }
+
+    .block-drop__cell--preview {
+        width: 1rem;
+        height: 1rem;
+    }
+
+    .block-drop__controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        justify-content: center;
+        margin-top: 1rem;
+    }
+
+    /* --- 2048 ------------------------------------------------------------- */
+
+    .tf2048__header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+        margin-bottom: 0.75rem;
+    }
+
+    .tf2048__score-box {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 0.375rem 0.875rem;
+        background-color: var(--color-card);
+        border: 1px solid var(--color-cardborder);
+        border-radius: 0.5rem;
+    }
+
+    .tf2048__score-label {
+        font-size: 0.6875rem;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--color-hovercolor);
+    }
+
+    .tf2048__score-value {
+        font-family: var(--font-heading);
+        font-size: 1.25rem;
+        font-weight: 800;
+        color: var(--color-fontcolor);
+    }
+
+    .tf2048__board {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 0.5rem;
+        padding: 0.5rem;
+        background-color: var(--color-cardborder);
+        border: 2px solid var(--color-cardborder);
+        border-radius: 0.5rem;
+    }
+
+    .tf2048__tile {
+        display: grid;
+        place-items: center;
+        width: 4.5rem;
+        height: 4.5rem;
+        font-family: var(--font-heading);
+        font-size: 1.75rem;
+        font-weight: 800;
+        border-radius: 0.375rem;
+        background-color: var(--color-card);
+        color: var(--color-fontcolor);
+    }
+
+    /* 2048 tile colors: a ramp from light greys through the VT palette to the
+       dark brand tones. Dark text on the light tiles, white on the dark ones,
+       to hold contrast in both themes. */
+    .tf2048__tile--2 {
+        background-color: var(--vt-grey);
+        color: #1f1e1d;
+    }
+
+    .tf2048__tile--4 {
+        background-color: var(--vt-turquoise);
+        color: #1f1e1d;
+    }
+
+    .tf2048__tile--8 {
+        background-color: var(--vt-teal);
+        color: #fff;
+    }
+
+    .tf2048__tile--16 {
+        background-color: var(--vt-burntOrange);
+        color: #fff;
+    }
+
+    .tf2048__tile--32 {
+        background-color: var(--vt-impactOrange);
+        color: #fff;
+    }
+
+    .tf2048__tile--64 {
+        background-color: var(--vt-maroon);
+        color: #fff;
+    }
+
+    .tf2048__tile--128 {
+        background-color: var(--vt-purple);
+        color: #fff;
+    }
+
+    .tf2048__tile--256 {
+        background-color: var(--vt-pink);
+        color: #fff;
+    }
+
+    .tf2048__tile--512 {
+        background-color: var(--vt-yellow);
+        color: #1f1e1d;
+    }
+
+    .tf2048__tile--1024 {
+        background-color: var(--vt-hokieStone);
+        color: #fff;
+    }
+
+    .tf2048__tile--2048 {
+        background-color: var(--vt-maroon);
+        color: #fff;
+        box-shadow: 0 0 0.5rem rgb(134 31 65 / 0.6);
+    }
+
+    .tf2048__overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        background-color: rgb(0 0 0 / 0.65);
+        border-radius: 0.375rem;
+        padding: 1rem;
+    }
+
+    .tf2048__overlay-text {
+        margin: 0;
+        font-family: var(--font-heading);
+        font-weight: 700;
+        color: #fff;
+    }
+
+    .tf2048__message {
+        min-height: 1.25rem;
+        margin: 0.5rem 0 0;
+        font-size: 0.875rem;
+        color: var(--color-hovercolor);
+        text-align: center;
+    }
+
+    .tf2048__controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        justify-content: center;
+        margin-top: 1rem;
+    }
+
+    @media (max-width: 599px) {
+        .tf2048__tile {
+            width: 3.75rem;
+            height: 3.75rem;
+            font-size: 1.375rem;
+        }
+
+        .word-guess__tile {
+            width: 2.5rem;
+            height: 2.5rem;
+            font-size: 1.25rem;
+        }
+    }
+
+    /* --- Minesweeper ------------------------------------------------------ */
+
+    .minesweeper {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+    }
+
+    .minesweeper__header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+    }
+
+    .minesweeper__readout {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 0.375rem 0.875rem;
+        background-color: var(--color-card);
+        border: 1px solid var(--color-cardborder);
+        border-radius: 0.5rem;
+    }
+
+    .minesweeper__readout-label {
+        font-size: 0.6875rem;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--color-hovercolor);
+    }
+
+    .minesweeper__readout-value {
+        font-family: var(--font-heading);
+        font-size: 1.25rem;
+        font-weight: 800;
+        color: var(--color-fontcolor);
+    }
+
+    .minesweeper__grid {
+        display: grid;
+        grid-template-columns: repeat(9, 1fr);
+        gap: 2px;
+        padding: 0.375rem;
+        background-color: var(--color-cardborder);
+        border: 2px solid var(--color-cardborder);
+        border-radius: 0.5rem;
+        width: fit-content;
+    }
+
+    .minesweeper__cell {
+        display: grid;
+        place-items: center;
+        width: 2rem;
+        height: 2rem;
+        font-family: var(--font-heading);
+        font-size: 1rem;
+        font-weight: 800;
+        border: 1px solid var(--color-cardborder);
+        border-radius: 3px;
+        background-color: var(--color-card);
+        color: var(--color-fontcolor);
+        cursor: pointer;
+        padding: 0;
+    }
+
+    .minesweeper__cell:hover {
+        background-color: var(--color-cardborder);
+    }
+
+    .minesweeper__cell--revealed {
+        background-color: var(--color-bgcolor);
+        border-color: var(--color-cardborder);
+        cursor: default;
+    }
+
+    .minesweeper__cell--revealed:hover {
+        background-color: var(--color-bgcolor);
+    }
+
+    .minesweeper__cell--mine {
+        background-color: var(--vt-maroon);
+        border-color: var(--vt-maroon);
+        color: #fff;
+    }
+
+    .minesweeper__cell--flagged {
+        background-color: var(--vt-burntOrange);
+        border-color: var(--vt-burntOrange);
+        color: #fff;
+    }
+
+    /* Number colors for revealed cells: follow the classic 1-blue, 2-green,
+       3-red scheme using accessible VT palette tones. */
+    .minesweeper__cell--n1 {
+        color: var(--vt-teal);
+    }
+
+    .minesweeper__cell--n2 {
+        color: var(--vt-impactOrange);
+    }
+
+    .minesweeper__cell--n3 {
+        color: var(--vt-maroon);
+    }
+
+    .minesweeper__cell--n4 {
+        color: var(--vt-purple);
+    }
+
+    .minesweeper__cell--n5 {
+        color: var(--vt-pink);
+    }
+
+    .minesweeper__cell--n6 {
+        color: var(--vt-turquoise);
+    }
+
+    .minesweeper__cell--n7 {
+        color: var(--color-fontcolor);
+    }
+
+    .minesweeper__cell--n8 {
+        color: var(--color-hovercolor);
+    }
+
+    .minesweeper__status {
+        min-height: 1.25rem;
+        margin: 0;
+        font-size: 0.875rem;
+        color: var(--color-hovercolor);
+        text-align: center;
+    }
+
+    @media (max-width: 599px) {
+        .minesweeper__cell {
+            width: 1.625rem;
+            height: 1.625rem;
+            font-size: 0.875rem;
+        }
+    }
 }

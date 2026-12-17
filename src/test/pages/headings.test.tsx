@@ -2,16 +2,20 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import BlockDrop from "../../pages/BlockDrop";
 import Calendar from "../../pages/Calendar";
 import Fleet from "../../pages/Fleet";
 import Gallery from "../../pages/Gallery";
 import Home from "../../pages/Home";
 import LiveMap from "../../pages/LiveMap";
 import Metrics from "../../pages/Metrics";
+import Minesweeper from "../../pages/Minesweeper";
 import Officers from "../../pages/Officers";
 import OtherPages from "../../pages/OtherPages";
 import OurTeam from "../../pages/OurTeam";
 import Sponsors from "../../pages/Sponsors";
+import TwentyFortyEight from "../../pages/TwentyFortyEight";
+import WordGuess from "../../pages/WordGuess";
 
 /**
  * Page headings are an SEO and accessibility concern at the same time: search
@@ -56,6 +60,10 @@ describe("one h1 per page", () => {
         ["LiveMap", <LiveMap />],
         ["Metrics", <Metrics />],
         ["Officers", <Officers />],
+        ["WordGuess", <WordGuess />],
+        ["BlockDrop", <BlockDrop />],
+        ["TwentyFortyEight", <TwentyFortyEight />],
+        ["Minesweeper", <Minesweeper />],
     ];
 
     it.each(PAGES)("%s renders exactly one h1", (_name, element) => {
@@ -111,6 +119,10 @@ describe("heading sources stay in sync with page titles", () => {
         ["Officers.tsx", "Officers Calendar"],
         ["LiveMap.tsx", "Live Map"],
         ["Metrics.tsx", "Server Metrics"],
+        ["WordGuess.tsx", "Word Guess"],
+        ["BlockDrop.tsx", "Block Drop"],
+        ["TwentyFortyEight.tsx", "2048"],
+        ["Minesweeper.tsx", "Minesweeper"],
     ];
 
     it.each(EXPECTED)("%s contains its h1 text", (file, text) => {

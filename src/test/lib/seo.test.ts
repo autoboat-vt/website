@@ -305,6 +305,10 @@ describe("seo metadata", () => {
                 "/calendar",
                 "/live",
                 "/metrics",
+                "/games/word-guess",
+                "/games/block-drop",
+                "/games/2048",
+                "/games/minesweeper",
                 "/calendar/officers",
             ]);
         });
