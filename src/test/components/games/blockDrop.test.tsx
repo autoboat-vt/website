@@ -8,6 +8,8 @@ import BlockDrop, {
     collides,
     dropInterval,
     type GameState,
+    ghostRow,
+    holdPiece,
     levelFor,
     makeBag,
     mergePiece,
@@ -16,7 +18,9 @@ import BlockDrop, {
     rotateCells,
     scoreLines,
     stepGravity,
+    tryRotate,
 } from "../../../components/games/BlockDrop";
+import { BLOCK_DROP_BEST_KEY } from "../../../components/games/gameStorage";
 
 /**
  * Tests for Block Drop (falling-blocks game).
@@ -455,5 +459,152 @@ describe("BlockDrop component", () => {
         fireEvent.keyDown(window, { key: "ArrowLeft" });
         fireEvent.keyDown(window, { key: " " });
         expect(board.innerHTML).toBe(pausedHtml);
+    });
+});
+
+describe("ghostRow", () => {
+    test("returns the lowest non-colliding row above the floor", () => {
+        const board = emptyBoard();
+        // T piece at row 0, rotation 0: shape is 2 rows tall, so the piece
+        // rests with its bottom row at ROWS-1, i.e. row ROWS-2.
+        const row = ghostRow(board, piece(2, 0, 3));
+        expect(row).toBe(ROWS - 2);
+        expect(collides(board, { ...piece(2, row, 3), row: row + 1 })).toBe(true);
+    });
+
+    test("stops on top of an existing stack", () => {
+        const board = emptyBoard();
+        const stackTop = 10;
+        for (let c = 0; c < COLS; c++) board[stackTop * COLS + c] = 1;
+        const row = ghostRow(board, piece(1, 0, 0));
+        expect(row).toBe(stackTop - 2);
+    });
+});
+
+describe("holdPiece", () => {
+    test("stores the current piece and spawns the next one without mutating the queue", () => {
+        const before = state(emptyBoard(), piece(2, 5, 4), [0, 1, 3]);
+        const queueBefore = [...before.nextQueue];
+        const after = holdPiece(before);
+        expect(after.held).toBe(2);
+        expect(after.current?.piece).toBe(0);
+        expect(after.current?.rotation).toBe(0);
+        expect(after.current?.row).toBe(0);
+        expect(after.canHold).toBe(false);
+        expect(after.nextQueue.length).toBeGreaterThanOrEqual(3);
+        expect(before.nextQueue).toEqual(queueBefore);
+        // The spawned piece came off the front of the queue.
+        expect(after.nextQueue[0]).toBe(1);
+    });
+
+    test("swaps the current piece with the held one", () => {
+        const before: GameState = { ...state(emptyBoard(), piece(4, 5, 4), [0, 1, 3]), held: 6, canHold: true };
+        const after = holdPiece(before);
+        expect(after.held).toBe(4);
+        expect(after.current?.piece).toBe(6);
+        expect(after.current?.rotation).toBe(0);
+        expect(after.current?.row).toBe(0);
+        expect(after.canHold).toBe(false);
+    });
+
+    test("a second hold before locking is ignored and returns the same state", () => {
+        const before = state(emptyBoard(), piece(2, 5, 4), [0, 1, 3]);
+        const after = holdPiece(before);
+        const second = holdPiece(after);
+        expect(second).toBe(after);
+    });
+
+    test("stepGravity resets canHold when a piece locks", () => {
+        const board = emptyBoard();
+        const before: GameState = { ...state(board, piece(1, ROWS - 2, 0), [2, 3, 4]), canHold: false };
+        const after = stepGravity(before);
+        expect(after.canHold).toBe(true);
+    });
+});
+
+describe("tryRotate wall kicks", () => {
+    test("kicks an I piece two cells away from the right wall", () => {
+        const board = emptyBoard();
+        // Vertical I (rotation 1, one column wide) two columns from the right
+        // edge: rotating to the 4-wide horizontal needs a 2-cell left kick.
+        const verticalI: ActivePiece = { piece: 0, rotation: 1, row: 4, col: COLS - 2 };
+        expect(collides(board, verticalI)).toBe(false);
+        const rotated = tryRotate(verticalI, board);
+        expect(rotated).not.toEqual(verticalI);
+        expect(rotated.rotation).toBe(2);
+        expect(rotated.col).toBe(COLS - 4);
+        expect(collides(board, rotated)).toBe(false);
+    });
+
+    test("returns the same piece unchanged when no rotation fits", () => {
+        const board = emptyBoard();
+        // Fill everything around a 1-wide pit: no rotation can fit anywhere.
+        for (let r = 0; r < ROWS; r++) {
+            for (let c = 0; c < COLS; c++) board[r * COLS + c] = 1;
+        }
+        // Clear column 0 for the whole height so a vertical I fits, but a
+        // horizontal I cannot.
+        for (let r = 0; r < ROWS; r++) board[r * COLS + 0] = 0;
+        const verticalI: ActivePiece = { piece: 0, rotation: 1, row: 4, col: 0 };
+        expect(collides(board, verticalI)).toBe(false);
+        expect(tryRotate(verticalI, board)).toEqual(verticalI);
+    });
+});
+
+describe("hold key binding", () => {
+    test("c, C, and Shift map to hold; Enter still returns null", () => {
+        expect(actionForKey("c")).toBe("hold");
+        expect(actionForKey("C")).toBe("hold");
+        expect(actionForKey("Shift")).toBe("hold");
+        expect(actionForKey("Enter")).toBeNull();
+    });
+});
+
+describe("BlockDrop upgrade UI", () => {
+    afterEach(() => {
+        localStorage.clear();
+    });
+
+    test("renders Hold, Best, three Next previews, and a Sound toggle", () => {
+        render(<BlockDrop />);
+        expect(screen.getByRole("heading", { name: "Hold" })).toBeDefined();
+        expect(screen.getByRole("heading", { name: "Best" })).toBeDefined();
+        expect(screen.getByRole("button", { name: "Sound off" })).toBeDefined();
+        const previews = document.querySelectorAll(".block-drop__preview-slot");
+        expect(previews).toHaveLength(3);
+    });
+
+    test("shows a ghost piece on the board after starting", () => {
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        expect(document.querySelectorAll(".block-drop__cell--ghost").length).toBeGreaterThan(0);
+    });
+
+    test("clicking Hold holds the piece and disables the Hold control until lock", () => {
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        const holdButton = screen.getByRole("button", { name: /Hold/ });
+        expect(holdButton).toBeEnabled();
+        fireEvent.click(holdButton);
+        expect(screen.getByRole("button", { name: /Hold/ })).toBeDisabled();
+    });
+
+    test("persists the high score to localStorage after a hard drop", () => {
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        fireEvent.keyDown(window, { key: " " });
+        const stored = JSON.parse(localStorage.getItem(BLOCK_DROP_BEST_KEY) ?? "{}");
+        expect(stored.highScore).toBeGreaterThan(0);
+    });
+
+    test("Space on a focused toolbar button does not hard-drop", () => {
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        const sound = screen.getByRole("button", { name: "Sound off" });
+        sound.focus();
+        const board = screen.getByRole("img", { name: "Block Drop board" });
+        const before = board.innerHTML;
+        fireEvent.keyDown(sound, { key: " " });
+        expect(board.innerHTML).toBe(before);
     });
 });

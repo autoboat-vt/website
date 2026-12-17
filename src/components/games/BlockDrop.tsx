@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { GameSoundToggle, useGameSound } from "./GameSoundToggle";
+import { playGameSound } from "./gameSound";
+import { type BlockDropBest, loadBlockDropBest, saveBlockDropBest } from "./gameStorage";
 
 /**
  * Block Drop, a Tetris-style falling-block game.
@@ -204,6 +207,48 @@ export interface GameState {
     lines: number;
     level: number;
     over: boolean;
+    /** Piece id (index into ROTATIONS) currently on hold, or null. */
+    held?: number | null;
+    /** Reset to true on every lock; false after a hold until the piece locks. */
+    canHold?: boolean;
+}
+
+/** The row the active piece would land on if dropped straight down. */
+export function ghostRow(board: readonly number[], piece: ActivePiece): number {
+    let row = piece.row;
+    for (let guard = 0; guard < ROWS + 4; guard++) {
+        const next = { ...piece, row: row + 1 };
+        if (collides(board, next)) break;
+        row += 1;
+    }
+    return row;
+}
+
+/**
+ * Swaps the active piece with the held one (or stores it on first use).
+ *
+ * `canHold` gates it to once per lock, and `nextQueue` is copied rather than
+ * shifted in place so React's pure-updater contract holds.
+ */
+export function holdPiece(state: GameState): GameState {
+    if (state.over || !state.current) return state;
+    if (state.canHold === false) return state;
+    const currentId = state.current.piece;
+    const held = state.held ?? null;
+    if (held === null) {
+        const nextQueue = refill([...state.nextQueue]);
+        const nextId = nextQueue.shift();
+        const nextPiece = nextId === undefined ? null : spawnPiece(nextId);
+        if (nextPiece && collides(state.board, nextPiece)) {
+            return { ...state, current: null, nextQueue, held: currentId, canHold: false, over: true };
+        }
+        return { ...state, current: nextPiece, nextQueue, held: currentId, canHold: false };
+    }
+    const swapped = spawnPiece(held);
+    if (collides(state.board, swapped)) {
+        return { ...state, current: null, held: currentId, canHold: false, over: true };
+    }
+    return { ...state, current: swapped, held: currentId, canHold: false };
 }
 
 function spawnPiece(piece: number): ActivePiece {
@@ -221,7 +266,7 @@ function refill(queue: number[]): number[] {
     // Always a fresh array: stepGravity shifts from the result, and mutating
     // the previous state's queue breaks React's pure-updater contract (a
     // StrictMode double-invocation would consume a piece twice).
-    return queue.length >= 2 ? [...queue] : [...queue, ...makeBag()];
+    return queue.length >= 4 ? [...queue] : [...queue, ...makeBag()];
 }
 
 function freshState(): GameState {
@@ -234,6 +279,8 @@ function freshState(): GameState {
         lines: 0,
         level: 1,
         over: false,
+        held: null,
+        canHold: true,
     };
 }
 
@@ -254,29 +301,39 @@ export function stepGravity(state: GameState): GameState {
     const nextPiece = nextQueue.shift();
     const spawned = nextPiece === undefined ? null : spawnPiece(nextPiece);
     if (spawned && collides(board, spawned)) {
-        return { board, current: null, nextQueue, score, lines, level, over: true };
+        return { ...state, board, current: null, nextQueue, score, lines, level, over: true, canHold: true };
     }
-    return { board, current: spawned, nextQueue, score, lines, level, over: false };
+    return { ...state, board, current: spawned, nextQueue, score, lines, level, over: false, canHold: true };
 }
 
 function shift(piece: ActivePiece, dc: number): ActivePiece {
     return { ...piece, col: piece.col + dc };
 }
 
-function tryRotate(piece: ActivePiece, board: readonly number[]): ActivePiece {
+/** Offsets tried in order when a rotation collides in place: (dc, dr). */
+const WALL_KICKS: readonly (readonly [number, number])[] = [
+    [0, 0],
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [-2, 0],
+    [2, 0],
+    [-1, -1],
+    [1, -1],
+];
+
+export function tryRotate(piece: ActivePiece, board: readonly number[]): ActivePiece {
     const rotations = ROTATIONS[piece.piece] ?? [];
     if (rotations.length === 0) return piece;
-    const rotated: ActivePiece = { ...piece, rotation: (piece.rotation + 1) % rotations.length };
-    if (!collides(board, rotated)) return rotated;
-    // Basic wall kick: nudge left, then right, before giving up.
-    for (const dc of [-1, 1]) {
-        const nudged = shift(rotated, dc);
-        if (!collides(board, nudged)) return nudged;
+    const nextRotation = (piece.rotation + 1) % rotations.length;
+    for (const [dc, dr] of WALL_KICKS) {
+        const candidate: ActivePiece = { ...piece, rotation: nextRotation, col: piece.col + dc, row: piece.row + dr };
+        if (!collides(board, candidate)) return candidate;
     }
     return piece;
 }
 
-export type MoveAction = "left" | "right" | "rotate" | "softDrop" | "hardDrop";
+export type MoveAction = "left" | "right" | "rotate" | "softDrop" | "hardDrop" | "hold";
 
 /** Keyboard bindings: arrow keys and WASD, plus space to hard drop. */
 const KEY_ACTIONS: Record<string, MoveAction> = {
@@ -288,6 +345,8 @@ const KEY_ACTIONS: Record<string, MoveAction> = {
     d: "right",
     w: "rotate",
     s: "softDrop",
+    c: "hold",
+    Shift: "hold",
     " ": "hardDrop",
 };
 
@@ -305,6 +364,9 @@ export default function BlockDrop() {
     const [state, setState] = useState<GameState>(freshState);
     const [running, setRunning] = useState(false);
     const [started, setStarted] = useState(false);
+    const [best, setBest] = useState<BlockDropBest>(() => loadBlockDropBest());
+    const [soundEnabled, toggleSound] = useGameSound();
+    const touchStart = useRef<{ x: number; y: number; lastStepX: number; lastStepY: number } | null>(null);
 
     const start = useCallback(() => {
         setState(freshState());
@@ -322,9 +384,38 @@ export default function BlockDrop() {
         return () => clearInterval(interval);
     }, [running, state.over, state.level]);
 
+    // Persist a new best score/level whenever either rises.
+    useEffect(() => {
+        if (state.score <= best.highScore && state.level <= best.maxLevel) return;
+        const next: BlockDropBest = {
+            highScore: Math.max(best.highScore, state.score),
+            maxLevel: Math.max(best.maxLevel, state.level),
+        };
+        setBest(next);
+        saveBlockDropBest(next);
+    }, [state.score, state.level, best.highScore, best.maxLevel]);
+
+    // Sound on line clears and game over. Refs hold the previous values so a
+    // cue fires on the transition, not on every unrelated state change.
+    const prevLines = useRef(state.lines);
+    useEffect(() => {
+        if (state.lines > prevLines.current) playGameSound("clear", soundEnabled);
+        prevLines.current = state.lines;
+    }, [state.lines, soundEnabled]);
+
+    const prevOver = useRef(state.over);
+    useEffect(() => {
+        if (state.over && !prevOver.current) playGameSound("lose", soundEnabled);
+        prevOver.current = state.over;
+    }, [state.over, soundEnabled]);
+
     const move = useCallback(
         (action: MoveAction) => {
             if (!running) return;
+            if (action === "hold") {
+                setState((prev) => holdPiece(prev));
+                return;
+            }
             setState((prev) => {
                 if (prev.over || !prev.current) return prev;
                 switch (action) {
@@ -338,8 +429,11 @@ export default function BlockDrop() {
                     }
                     case "rotate":
                         return { ...prev, current: tryRotate(prev.current, prev.board) };
-                    case "softDrop":
-                        return stepGravity(prev);
+                    case "softDrop": {
+                        const next = stepGravity(prev);
+                        const descended = next.current?.row === prev.current.row + 1;
+                        return descended ? { ...next, score: next.score + 1 } : next;
+                    }
                     case "hardDrop": {
                         let piece = prev.current;
                         for (let guard = 0; guard < ROWS + 4; guard++) {
@@ -347,7 +441,9 @@ export default function BlockDrop() {
                             if (collides(prev.board, lowered)) break;
                             piece = lowered;
                         }
-                        return stepGravity({ ...prev, current: piece });
+                        const distance = piece.row - prev.current.row;
+                        const dropped = stepGravity({ ...prev, current: piece });
+                        return { ...dropped, score: dropped.score + distance * 2 };
                     }
                 }
             });
@@ -384,9 +480,15 @@ export default function BlockDrop() {
         [state],
     );
 
-    const nextPreview = useMemo(() => {
-        const pieceIndex = state.nextQueue[0];
-        if (pieceIndex === undefined) return null;
+    const ghost = useMemo(() => {
+        if (!started || !state.current || state.over) return null;
+        const landing = ghostRow(state.board, state.current);
+        const cells = mergePiece(state.board, { ...state.current, row: landing });
+        return { piece: state.current.piece + 1, cells };
+    }, [started, state]);
+
+    function previewFor(pieceIndex: number | null | undefined) {
+        if (pieceIndex === undefined || pieceIndex === null) return null;
         const cells = cellsFor(pieceIndex, 0);
         if (cells.length === 0) return null;
         const rows = Math.max(...cells.map(([r]) => r)) + 1;
@@ -396,27 +498,81 @@ export default function BlockDrop() {
             grid[r * cols + c] = pieceIndex + 1;
         }
         return { grid, rows, cols };
-    }, [state.nextQueue]);
+    }
+
+    const nextPreviews = useMemo(
+        () => state.nextQueue.slice(0, 3).map((index) => previewFor(index)),
+        [state.nextQueue],
+    );
+    const heldPreview = useMemo(() => previewFor(state.held), [state.held]);
+
+    // Touch/pen gestures on the board: drag horizontally or down to step the
+    // piece every 28px, and a short tap (< 12px movement) rotates.
+    const onPointerDown = (e: React.PointerEvent) => {
+        if (!running || state.over) return;
+        touchStart.current = { x: e.clientX, y: e.clientY, lastStepX: e.clientX, lastStepY: e.clientY };
+    };
+
+    const onPointerMove = (e: React.PointerEvent) => {
+        const start = touchStart.current;
+        if (!start) return;
+        const step = 28;
+        let dx = e.clientX - start.lastStepX;
+        let dy = e.clientY - start.lastStepY;
+        while (Math.abs(dx) >= step || Math.abs(dy) >= step) {
+            if (Math.abs(dx) >= step) {
+                move(dx > 0 ? "right" : "left");
+                start.lastStepX += dx > 0 ? step : -step;
+                dx = e.clientX - start.lastStepX;
+            } else {
+                move("softDrop");
+                start.lastStepY += dy > 0 ? step : -step;
+                dy = e.clientY - start.lastStepY;
+            }
+        }
+    };
+
+    const onPointerUp = (e: React.PointerEvent) => {
+        const start = touchStart.current;
+        touchStart.current = null;
+        if (!start) return;
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 12) move("rotate");
+    };
 
     const gameOver = started && state.over;
+    const holdUsed = state.canHold === false;
 
     return (
         <div className="block-drop">
             <h2 className="m-0 mb-2 font-heading text-[clamp(22px,3vw,36px)] font-extrabold">Block Drop</h2>
             <p className="m-0 mb-4 text-sm text-hovercolor">
-                Stack falling pieces and fill rows to clear them. Arrow keys or WASD move and rotate; space drops the
-                piece straight down. Ten lines clears a level.
+                Stack falling pieces and fill rows to clear them. Arrow keys or WASD move and rotate, C or Shift holds a
+                piece, and space drops straight down. Ten lines clears a level.
             </p>
+            <div className="game-toolbar block-drop__toolbar">
+                <GameSoundToggle enabled={soundEnabled} onToggle={toggleSound} />
+            </div>
             <div className="block-drop__layout">
-                <div className="block-drop__board" role="img" aria-label="Block Drop board">
+                <div
+                    className="block-drop__board"
+                    role="img"
+                    aria-label="Block Drop board"
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={onPointerUp}
+                >
                     {chunkBoard(displayBoard).map((row, r) => (
                         <div key={r} className="block-drop__row">
-                            {row.map((cell, c) => (
-                                <span
-                                    key={c}
-                                    className={`block-drop__cell${cell ? ` block-drop__cell--${cell}` : ""}`}
-                                />
-                            ))}
+                            {row.map((cell, c) => {
+                                const index = r * COLS + c;
+                                const classes = ["block-drop__cell"];
+                                if (cell) {
+                                    classes.push(`block-drop__cell--${cell}`);
+                                } else if (ghost && ghost.cells[index] === ghost.piece) {
+                                    classes.push("block-drop__cell--ghost");
+                                }
+                                return <span key={c} className={classes.join(" ")} />;
+                            })}
                         </div>
                     ))}
                     {(!started || gameOver) && (
@@ -442,6 +598,10 @@ export default function BlockDrop() {
                         <p className="block-drop__value">{state.score}</p>
                     </div>
                     <div className="block-drop__panel">
+                        <h3 className="block-drop__label">Best</h3>
+                        <p className="block-drop__value">{best.highScore}</p>
+                    </div>
+                    <div className="block-drop__panel">
                         <h3 className="block-drop__label">Lines</h3>
                         <p className="block-drop__value">{state.lines}</p>
                     </div>
@@ -449,11 +609,11 @@ export default function BlockDrop() {
                         <h3 className="block-drop__label">Level</h3>
                         <p className="block-drop__value">{state.level}</p>
                     </div>
-                    {nextPreview && (
-                        <div className="block-drop__panel">
-                            <h3 className="block-drop__label">Next</h3>
+                    <div className="block-drop__panel block-drop__panel--hold">
+                        <h3 className="block-drop__label">Hold</h3>
+                        {heldPreview ? (
                             <div className="block-drop__preview">
-                                {chunkGrid(nextPreview.grid, nextPreview.rows, nextPreview.cols).map((row, r) => (
+                                {chunkGrid(heldPreview.grid, heldPreview.rows, heldPreview.cols).map((row, r) => (
                                     <div key={r} className="block-drop__row">
                                         {row.map((cell, c) => (
                                             <span
@@ -464,9 +624,42 @@ export default function BlockDrop() {
                                     </div>
                                 ))}
                             </div>
+                        ) : (
+                            <p className="block-drop__value block-drop__value--muted">-</p>
+                        )}
+                    </div>
+                    <div className="block-drop__panel block-drop__panel--next">
+                        <h3 className="block-drop__label">Next</h3>
+                        <div className="block-drop__previews">
+                            {nextPreviews.map((preview, i) => (
+                                <div key={i} className="block-drop__preview-slot">
+                                    {preview && (
+                                        <div className="block-drop__preview">
+                                            {chunkGrid(preview.grid, preview.rows, preview.cols).map((row, r) => (
+                                                <div key={r} className="block-drop__row">
+                                                    {row.map((cell, c) => (
+                                                        <span
+                                                            key={c}
+                                                            className={`block-drop__cell block-drop__cell--preview${cell ? ` block-drop__cell--${cell}` : ""}`}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            ))}
                         </div>
-                    )}
+                    </div>
                     <div className="flex flex-col gap-2">
+                        <button
+                            type="button"
+                            className="btn btn--sm"
+                            disabled={!started || state.over || holdUsed}
+                            onClick={() => move("hold")}
+                        >
+                            Hold
+                        </button>
                         <button
                             type="button"
                             className="btn btn--sm"

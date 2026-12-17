@@ -3743,6 +3743,23 @@
         background-color: #f00000; /* Z: red */
     }
 
+    /* Subtle bevel on every filled piece cell so the stack reads as blocks
+       rather than flat squares. Purely decorative: the cell keeps its piece
+       color, and the inset lines are translucent black/white so they do not
+       depend on the theme. */
+    .block-drop__cell:not(.block-drop__cell--preview):not(.block-drop__cell--ghost)[class*="block-drop__cell--"] {
+        box-shadow:
+            inset 2px 2px 0 rgb(255 255 255 / 0.35),
+            inset -2px -2px 0 rgb(0 0 0 / 0.25);
+    }
+
+    /* Ghost piece: where the active piece will land. Marked with an inset
+       outline rather than a fill so the empty cells stay readable. */
+    .block-drop__cell--ghost {
+        box-shadow: inset 0 0 0 2px var(--color-cardborder);
+        background-color: color-mix(in srgb, var(--color-fontcolor) 6%, transparent);
+    }
+
     .block-drop__overlay {
         position: absolute;
         inset: 0;
@@ -3804,6 +3821,31 @@
     .block-drop__cell--preview {
         width: calc(var(--bd-cell) * 0.5);
         height: calc(var(--bd-cell) * 0.5);
+    }
+
+    /* Three upcoming pieces stacked (or in a row) inside the Next panel. Each
+       slot has a fixed height so the side column does not jump as the queue
+       refills. */
+    .block-drop__previews {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        align-items: center;
+    }
+
+    .block-drop__preview-slot {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: calc(var(--bd-cell) * 1.1);
+    }
+
+    .block-drop__value--muted {
+        color: var(--color-hovercolor);
+    }
+
+    .block-drop__toolbar {
+        margin-bottom: 0.25rem;
     }
 
     .block-drop__controls {
