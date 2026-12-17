@@ -172,6 +172,18 @@ describe("WordGuess component", () => {
         expect(input).toHaveValue("ABCK");
     });
 
+    test("does not also handle native input keydown through the global keyboard listener", () => {
+        render(<WordGuess />);
+        const input = screen.getByRole("textbox", { name: "Enter a five-letter guess" });
+        input.focus();
+
+        fireEvent.keyDown(input, { key: "A" });
+        expect(input).toHaveValue("");
+
+        fireEvent.change(input, { target: { value: "A" } });
+        expect(input).toHaveValue("A");
+    });
+
     test("Enter on focused Backspace does not submit the guess", () => {
         render(<WordGuess />);
         fireEvent.keyDown(window, { key: "A" });

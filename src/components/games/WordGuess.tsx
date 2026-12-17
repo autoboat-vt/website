@@ -283,13 +283,14 @@ export default function WordGuess() {
 
     // Physical keyboard support. Listens on window so the page does not need a
     // focused input, and ignores events with modifiers so browser shortcuts
-    // (Ctrl+R, Cmd+R) keep working while the game is open. Enter/Space on a
-    // focused control (toolbar button, on-screen key, link) belongs to that
-    // control, so it is left alone instead of double-firing the guess logic.
+    // (Ctrl+R, Cmd+R) keep working while the game is open. Native editable
+    // fields handle their own key input; Enter/Space on other focused controls
+    // belongs to that control instead of the game.
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.ctrlKey || event.metaKey || event.altKey) return;
             const target = event.target;
+            if (target instanceof Element && target.closest("input, select, textarea")) return;
             if (
                 (event.key === "Enter" || event.key === " ") &&
                 target instanceof Element &&
