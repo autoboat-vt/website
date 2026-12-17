@@ -219,6 +219,30 @@ export function canonicalUrl(path: string): string {
 }
 
 /**
+ * Absolute canonical URL for a `window.location.pathname`.
+ *
+ * Unlike `canonicalUrl(routerPathForPathname(pathname))`, this preserves the
+ * original case of param segments (such as `/gallery/:photoId` Drive IDs,
+ * which are matched case-sensitively) while still lowercasing static routes
+ * and normalizing unmatched `*` fallback paths to `/`.
+ */
+export function canonicalForPathname(pathname: string): string {
+    const routerPath = routerPathForPathname(pathname);
+    const meta = metadataForPath(routerPath);
+    if (!isParamRoute(meta)) {
+        return canonicalUrl(meta.path);
+    }
+
+    const rawSegments = pathname.split("/").filter(Boolean);
+    const routeSegments = normalizePath(meta.path).split("/").filter(Boolean);
+    const resolved = routeSegments.map((segment, index) => {
+        const raw = rawSegments[index];
+        return segment.startsWith(":") && raw !== undefined ? raw : segment;
+    });
+    return canonicalUrl(resolved.length === 0 ? HOME_PATH : `/${resolved.join("/")}`);
+}
+
+/**
  * Routes that belong in `sitemap.xml`.
  *
  * Param routes are excluded by construction (see the `indexable` invariant in

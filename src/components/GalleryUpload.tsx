@@ -79,6 +79,9 @@ function RemovedPhotos({
             await setPhotoHidden(session, id, false);
             onChanged();
         } catch (err) {
+            if (err instanceof ManageError && err.status === 401) {
+                clearSession();
+            }
             setError(err instanceof Error ? err.message : "Could not restore that photo.");
         } finally {
             setRestoring(null);
@@ -101,6 +104,7 @@ function RemovedPhotos({
                             src={galleryImageUrl(image.id)}
                             alt=""
                             loading="lazy"
+                            decoding="async"
                             className="gallery-upload__removed-thumb"
                         />
                         <span className="gallery-upload__removed-name">{image.name}</span>
@@ -148,7 +152,34 @@ export default function GalleryUpload({ onUploaded }: GalleryUploadProps) {
      */
     const [hidden, setHidden] = useState<DriveImage[]>([]);
     const panelId = useId();
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
+
+    const close = useCallback(() => setOpen(false), []);
+
+    useEffect(() => {
+        if (!open) return;
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            close();
+            toggleBtnRef.current?.focus();
+        };
+
+        const onPointerDown = (event: PointerEvent) => {
+            const target = event.target;
+            if (target instanceof Node && rootRef.current?.contains(target)) return;
+            close();
+        };
+
+        document.addEventListener("keydown", onKeyDown);
+        document.addEventListener("pointerdown", onPointerDown);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("pointerdown", onPointerDown);
+        };
+    }, [open, close]);
 
     const busy = status === "uploading";
 
@@ -296,8 +327,9 @@ export default function GalleryUpload({ onUploaded }: GalleryUploadProps) {
     };
 
     return (
-        <div className="gallery-upload">
+        <div ref={rootRef} className="gallery-upload">
             <button
+                ref={toggleBtnRef}
                 type="button"
                 className="btn btn--sm gallery-upload__toggle"
                 aria-expanded={open}

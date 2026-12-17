@@ -14,7 +14,7 @@
  *   - Shading (darkening) of maroon/orange is permitted; tinting (lightening) is NOT.
  *     For a translucent look, use a multiply treatment instead.
  *   - Hokie Stone, Yardline White, and all secondary colors may be shaded OR tinted.
- *   - "Impact Orange" replaces Burnt Orange for digital text — it's darker with
+ *   - "Impact Orange" replaces Burnt Orange for digital text - it's darker with
  *     higher contrast for WCAG AA accessibility.
  *   - WCAG 2.1 Level AA contrast required (≥4.5:1 normal text, ≥3:1 large text/UI).
  *
@@ -26,7 +26,7 @@
  *   In CSS, use the official variable names:
  *   color: var(--vt-maroon);
  *
- * The CSS custom properties are NOT defined here — this file is a reference.
+ * The CSS custom properties are NOT defined here - this file is a reference.
  * To use them in CSS, define them in your @theme or :root block, e.g.:
  *   --vt-maroon: #861F41;
  */

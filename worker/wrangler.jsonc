@@ -6,7 +6,10 @@
     "workers_dev": true,
     "observability": {
         "enabled": true,
-        "head_sampling_rate": 0.1
+        "head_sampling_rate": 0.1,
+        "traces": {
+            "enabled": true
+        }
     },
     // Public, non-secret configuration.
     "vars": {
@@ -30,7 +33,7 @@
         //
         // Local dev needs NO entry here: localhost / 127.0.0.1 / [::1] on any
         // port are allowed automatically (see LOCAL_DEV_ORIGIN_PATTERN in
-        // src/index.ts), because the hostname and port both vary and enumerating
+        // src/routes/shared.ts), because the hostname and port both vary and enumerating
         // them is how this broke the first time.
         //
         // http:// variants are not listed: they 301 to https before the app
@@ -228,7 +231,7 @@
     // Create it with:  npx wrangler r2 bucket create autoboat-gallery
     //
     // WARNING: The binding name MUST be `GALLERY_BUCKET`. Code reads
-    // `env.GALLERY_BUCKET` (see handleGetGalleryImage in src/index.ts), so any
+    // `env.GALLERY_BUCKET` (see handleGetGalleryImage in src/routes/gallery.ts), so any
     // other binding name leaves that undefined and every image request answers
     // 503 "gallery not configured" -- while the manifest still lists the
     // photos, so the page shows broken tiles. A rename here is a rename there,

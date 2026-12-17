@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import TwentyFortyEight, {
     columnOf,
     hasMoves,
@@ -234,5 +234,87 @@ describe("TwentyFortyEight component", () => {
         expect(tiles).toHaveLength(SIZE * SIZE);
         const filled = document.querySelectorAll('[class*="tf2048__tile--"]');
         expect(filled).toHaveLength(2);
+    });
+
+    test("survives localStorage throwing on read and write", () => {
+        const getSpy = jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+            throw new Error("storage disabled");
+        });
+        const setSpy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new Error("storage disabled");
+        });
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0);
+
+        try {
+            render(<TwentyFortyEight />);
+            // Two 2s spawn at indexes 0 and 1; sliding right merges them into 4 and writes best score.
+            fireEvent.keyDown(window, { key: "D" });
+            expect(screen.getAllByText("4", { selector: ".tf2048__score-value" })).toHaveLength(2);
+        } finally {
+            getSpy.mockRestore();
+            setSpy.mockRestore();
+            randomSpy.mockRestore();
+        }
+    });
+
+    test("supports uppercase WASD keys and touch swipe gestures on the board", () => {
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0);
+        try {
+            render(<TwentyFortyEight />);
+            const board = document.querySelector(".tf2048__board") as HTMLElement;
+            expect(board).toHaveClass("touch-none");
+
+            // Uppercase D merges [2, 2, 0, 0] -> [0, 0, 0, 4] and spawns a 2 at index 0.
+            fireEvent.keyDown(window, { key: "D" });
+            expect(document.querySelectorAll(".tf2048__tile")[3]).toHaveTextContent("4");
+
+            // Short swipe (<30px) is ignored.
+            const beforeShortSwipe = board.innerHTML;
+            fireEvent.touchStart(board, { touches: [{ clientX: 100, clientY: 100 }] });
+            fireEvent.touchEnd(board, { touches: [], changedTouches: [{ clientX: 115, clientY: 100 }] });
+            expect(board.innerHTML).toBe(beforeShortSwipe);
+
+            // Swipe left (>=30px) slides [2, 0, 0, 4] -> [2, 4, 0, 0].
+            fireEvent.touchStart(board, { touches: [{ clientX: 150, clientY: 100 }] });
+            fireEvent.touchEnd(board, { touches: [], changedTouches: [{ clientX: 80, clientY: 102 }] });
+            expect(document.querySelectorAll(".tf2048__tile")[0]).toHaveTextContent("2");
+            expect(document.querySelectorAll(".tf2048__tile")[1]).toHaveTextContent("4");
+
+            // Uppercase S slides down to bottom row (index 12 = 2, index 13 = 4).
+            fireEvent.keyDown(window, { key: "S" });
+            expect(document.querySelectorAll(".tf2048__tile")[12]).toHaveTextContent("2");
+            expect(document.querySelectorAll(".tf2048__tile")[13]).toHaveTextContent("4");
+        } finally {
+            randomSpy.mockRestore();
+        }
+    });
+
+    test("blocks keyboard and touch swipe moves while the end-state overlay is visible", () => {
+        // Deterministic PRNG sequence that alternates 2 and 4 to reach a stuck board reliably.
+        let step = 0;
+        const randomSpy = jest.spyOn(Math, "random").mockImplementation(() => {
+            step += 1;
+            if (step % 2 === 1) return 0;
+            return step % 4 === 2 ? 0.1 : 0.95;
+        });
+
+        try {
+            render(<TwentyFortyEight />);
+            const board = document.querySelector(".tf2048__board") as HTMLElement;
+            const keys = ["ArrowLeft", "ArrowDown", "ArrowRight", "ArrowUp"];
+            for (let i = 0; i < 400; i++) {
+                if (screen.queryByText("No moves left")) break;
+                fireEvent.keyDown(window, { key: keys[i % keys.length] ?? "ArrowLeft" });
+            }
+
+            expect(screen.getByText("No moves left")).toBeInTheDocument();
+            const lockedHtml = board.innerHTML;
+            fireEvent.keyDown(window, { key: "ArrowLeft" });
+            fireEvent.touchStart(board, { touches: [{ clientX: 150, clientY: 100 }] });
+            fireEvent.touchEnd(board, { touches: [], changedTouches: [{ clientX: 80, clientY: 100 }] });
+            expect(board.innerHTML).toBe(lockedHtml);
+        } finally {
+            randomSpy.mockRestore();
+        }
     });
 });

@@ -460,3 +460,24 @@ describe("session restoration", () => {
         expect(screen.getByRole("button", { name: /officer sign-in/i })).toBeInTheDocument();
     });
 });
+
+describe("dismissal behavior", () => {
+    it("closes on Escape with focus return and on outside pointerdown", () => {
+        render(<EventCreator />);
+        const toggle = screen.getByRole("button", { name: /officer sign-in/i });
+        fireEvent.click(toggle);
+        expect(screen.getByRole("heading", { name: /add an event/i })).toBeInTheDocument();
+
+        fireEvent.pointerDown(screen.getByRole("heading", { name: /add an event/i }));
+        expect(screen.getByRole("heading", { name: /add an event/i })).toBeInTheDocument();
+
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(screen.queryByRole("heading", { name: /add an event/i })).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(toggle);
+
+        fireEvent.click(toggle);
+        expect(screen.getByRole("heading", { name: /add an event/i })).toBeInTheDocument();
+        fireEvent.pointerDown(document.body);
+        expect(screen.queryByRole("heading", { name: /add an event/i })).not.toBeInTheDocument();
+    });
+});

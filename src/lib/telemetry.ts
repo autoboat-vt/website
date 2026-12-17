@@ -115,7 +115,7 @@ export interface BoatWithPosition {
 /**
  * A single waypoint as stored on the telemetry server. The server stores
  * waypoints as `[[lat, lng], ...]` (see telemetry_server `routes/waypoints.py`
- * — each point must be a `[lat, lng]` pair of numbers). We model the pair as
+ * - each point must be a `[lat, lng]` pair of numbers). We model the pair as
  * a typed tuple for clarity at call sites.
  */
 export type Waypoint = [number, number];
@@ -295,7 +295,7 @@ export async function fetchFleetState(opts?: FetchOptions): Promise<BoatWithPosi
 
     const results = await Promise.allSettled(
         instances.map(async (instance): Promise<BoatWithPosition> => {
-            // Fetch status and waypoints in parallel — they're independent
+            // Fetch status and waypoints in parallel - they're independent
             // endpoints. If either fails, we keep the other's result and
             // surface null for the failed one so the UI still shows the boat.
             const [statusResult, waypointsResult] = await Promise.allSettled([
@@ -324,7 +324,7 @@ export async function fetchFleetState(opts?: FetchOptions): Promise<BoatWithPosi
         if (result.status === "fulfilled") {
             return result.value;
         }
-        // Status fetch failed — keep the instance with no position so the UI
+        // Status fetch failed - keep the instance with no position so the UI
         // can still show it as "registered but unreachable".
         return {
             instance,
@@ -355,7 +355,7 @@ export function headingToCompass(degrees?: number): string {
     return `${dir} (${normalized.toFixed(3)}°)`;
 }
 
-/** Format a speed in m/s, or "—" if missing. */
+/** Format a speed in m/s, or an em dash if missing. */
 export function formatSpeed(speedMs?: number): string {
     if (typeof speedMs !== "number" || !Number.isFinite(speedMs)) return "—";
     return `${speedMs.toFixed(3)} m/s`;

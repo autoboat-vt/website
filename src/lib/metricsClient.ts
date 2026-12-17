@@ -64,6 +64,9 @@ export class MetricsError extends Error {
     }
 }
 
+/** Request timeout in ms. */
+const METRICS_TIMEOUT_MS = 8_000;
+
 /**
  * Fetch the reduced metrics payload.
  *
@@ -75,28 +78,58 @@ export class MetricsError extends Error {
  * upstream outage, which is rendered as "no data".
  */
 export async function fetchMetrics(signal?: AbortSignal): Promise<MetricsPayload> {
-    const response = await fetch(`${METRICS_URL}/telemetry/metrics`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal,
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), METRICS_TIMEOUT_MS);
 
-    if (!response.ok) {
-        throw new MetricsError(`Metrics request failed with status ${response.status}.`);
+    const onCallerAbort = () => controller.abort(signal?.reason);
+    if (signal) {
+        if (signal.aborted) {
+            controller.abort(signal.reason);
+        } else {
+            signal.addEventListener("abort", onCallerAbort, { once: true });
+        }
     }
 
-    let body: unknown;
     try {
-        body = await response.json();
-    } catch {
-        throw new MetricsError("Metrics response was not valid JSON.");
-    }
+        let response: Response;
+        try {
+            response = await fetch(`${METRICS_URL}/telemetry/metrics`, {
+                method: "GET",
+                headers: { Accept: "application/json" },
+                signal: controller.signal,
+            });
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            if (controller.signal.aborted) {
+                throw new MetricsError(`Metrics request timed out after ${METRICS_TIMEOUT_MS}ms.`);
+            }
+            throw err;
+        }
 
-    if (!isMetricsPayload(body)) {
-        throw new MetricsError("Metrics response did not match the expected shape.");
-    }
+        if (!response.ok) {
+            throw new MetricsError(`Metrics request failed with status ${response.status}.`);
+        }
 
-    return body;
+        let body: unknown;
+        try {
+            body = await response.json();
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            if (controller.signal.aborted) {
+                throw new MetricsError(`Metrics request timed out after ${METRICS_TIMEOUT_MS}ms.`);
+            }
+            throw new MetricsError("Metrics response was not valid JSON.");
+        }
+
+        if (!isMetricsPayload(body)) {
+            throw new MetricsError("Metrics response did not match the expected shape.");
+        }
+
+        return body;
+    } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener("abort", onCallerAbort);
+    }
 }
 
 /**
@@ -138,7 +171,7 @@ export function totalRequests(payload: MetricsPayload): number {
 /**
  * Share of requests that returned 4xx/5xx, in the range 0..1.
  *
- * Returns `null` when there are no requests yet, so the caller renders "—"
+ * Returns `null` when there are no requests yet, so the caller renders an em dash
  * rather than a misleading 0%.
  */
 export function errorRate(payload: MetricsPayload): number | null {

@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import { Heart, Mail } from "lucide-react";
 import type { IconType } from "react-icons";
 import { FaDiscord, FaGithub, FaInstagram, FaLinkedinIn } from "react-icons/fa6";
+import { TEAM_MAILTO, VT_GIVING_URL } from "../lib/team";
 
 interface FooterLink {
     href: string;
@@ -11,9 +12,9 @@ interface FooterLink {
 }
 
 const FOOTER_LINKS: FooterLink[] = [
-    { href: "mailto:autoboat@vt.edu", label: "Email", external: false, icon: Mail },
+    { href: TEAM_MAILTO, label: "Email", external: false, icon: Mail },
     {
-        href: "https://giving.adv.vt.edu/gift?fund=821082&amt=25&frequency=onetime&desc=AutoBoat%20Design%20Team",
+        href: VT_GIVING_URL,
         label: "Donate",
         external: true,
         icon: Heart,

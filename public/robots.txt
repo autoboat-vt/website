@@ -1,5 +1,4 @@
 User-agent: *
-Disallow: /images/
 
 # Sitemap location
 Sitemap: https://autoboat.aoe.vt.edu/sitemap.xml

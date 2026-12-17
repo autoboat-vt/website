@@ -235,4 +235,67 @@ describe("GalleryUpload", () => {
             expect(globalThis.localStorage.getItem(SESSION_KEY)).toBeNull();
         });
     });
+
+    it("adds decoding=async on removed-photo thumbnails", async () => {
+        signIn();
+        mockApi({ hidden: [{ id: "photo-one", name: "one.jpg" }] });
+        openPanel();
+
+        const thumb = await waitFor(() => {
+            const img = document.querySelector(".gallery-upload__removed-thumb");
+            if (!img) throw new Error("thumbnail not yet rendered");
+            return img;
+        });
+        expect(thumb).toHaveAttribute("loading", "lazy");
+        expect(thumb).toHaveAttribute("decoding", "async");
+    });
+
+    it("closes on Escape with focus return and on outside pointerdown", () => {
+        mockApi();
+        render(<GalleryUpload />);
+        const toggle = screen.getByRole("button", { name: /officer sign-in/i });
+        fireEvent.click(toggle);
+        expect(screen.getByRole("heading", { name: /add photos/i })).toBeInTheDocument();
+
+        fireEvent.pointerDown(screen.getByRole("heading", { name: /add photos/i }));
+        expect(screen.getByRole("heading", { name: /add photos/i })).toBeInTheDocument();
+
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(screen.queryByRole("heading", { name: /add photos/i })).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(toggle);
+
+        fireEvent.click(toggle);
+        expect(screen.getByRole("heading", { name: /add photos/i })).toBeInTheDocument();
+        fireEvent.pointerDown(document.body);
+        expect(screen.queryByRole("heading", { name: /add photos/i })).not.toBeInTheDocument();
+    });
+
+    it("clears the session when restoring a removed photo fails with 401", async () => {
+        signIn();
+        globalThis.fetch = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/manage/gallery/hidden")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ images: [{ id: "photo-one", name: "one.jpg" }] }),
+                };
+            }
+            if (url.includes("/manage/gallery/") && (init?.method ?? "GET") === "PATCH") {
+                return { ok: false, status: 401, json: async () => ({ error: "Session expired." }) };
+            }
+            return { ok: true, status: 200, json: async () => ({}) };
+        }) as unknown as typeof fetch;
+
+        openPanel();
+
+        await waitFor(() => {
+            expect(screen.getByRole("button", { name: /restore/i })).toBeInTheDocument();
+        });
+        fireEvent.click(screen.getByRole("button", { name: /restore/i }));
+
+        await waitFor(() => {
+            expect(globalThis.localStorage.getItem(SESSION_KEY)).toBeNull();
+        });
+        expect(screen.getByRole("button", { name: /officer sign-in/i })).toBeInTheDocument();
+    });
 });

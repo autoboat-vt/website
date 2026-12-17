@@ -1,4 +1,4 @@
-import { AlertCircle, EyeOff, GripVertical, LinkIcon, Loader2 } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, EyeOff, GripVertical, LinkIcon, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import GalleryUpload from "../components/GalleryUpload";
@@ -84,6 +84,16 @@ export default function Gallery() {
      */
     const lastDragEndRef = useRef(0);
     const saveSeqRef = useRef(0);
+    const pointerDragRef = useRef<{
+        pointerId: number;
+        key: string;
+        startX: number;
+        startY: number;
+        active: boolean;
+        target: HTMLElement;
+    } | null>(null);
+    const overKeyRef = useRef<string | null>(null);
+    const [orderAnnouncement, setOrderAnnouncement] = useState("");
     /**
      * Set while a reorder save is in flight.
      *
@@ -247,10 +257,10 @@ export default function Gallery() {
     }, [modalImage, session, refresh, closePhoto]);
 
     /**
-     * Reorder by dragging one photo onto another.
+     * Reorder by dragging or moving one photo to another position.
      *
-     * Only Drive photos move, and only for a signed-in officer. A visitor's tiles
-     * are not draggable (see the grid markup), so this cannot be reached without
+     * Only for a signed-in officer. A visitor's tiles are not draggable and have
+     * no move controls (see the grid markup), so this cannot be reached without
      * a session -- and the Worker checks the token again on the write anyway.
      */
     const reorderTo = useCallback(
@@ -279,9 +289,14 @@ export default function Gallery() {
                 })
                 .catch((err: unknown) => {
                     if (saveSeqRef.current !== seq) return;
+                    if (err instanceof ManageError && err.status === 401) {
+                        clearSession();
+                        setSession(null);
+                    }
                     // Roll back to the server's order: showing a saved-looking
                     // arrangement that was not stored is worse than a jump.
                     setPendingOrder(null);
+                    setOrderAnnouncement("");
                     setOrderError(err instanceof Error ? err.message : "Could not save the new order.");
                 })
                 .finally(() => {
@@ -290,6 +305,36 @@ export default function Gallery() {
         },
         [renderedTiles, session, refresh],
     );
+
+    const reorderByOffset = useCallback(
+        (key: string, delta: -1 | 1) => {
+            const fromIndex = renderedTiles.findIndex((tile) => tile.key === key);
+            if (fromIndex < 0) return;
+            const targetIndex = fromIndex + delta;
+            const movedTile = renderedTiles[fromIndex];
+            const targetTile = renderedTiles[targetIndex];
+            if (!movedTile || !targetTile) return;
+            setOrderAnnouncement(`Moved ${movedTile.alt} to position ${targetIndex + 1} of ${renderedTiles.length}.`);
+            reorderTo(key, targetTile.key);
+        },
+        [renderedTiles, reorderTo],
+    );
+
+    const clearPointerDrag = useCallback((event: React.PointerEvent<HTMLElement>) => {
+        const drag = pointerDragRef.current;
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        try {
+            if (drag.target.hasPointerCapture?.(event.pointerId)) {
+                drag.target.releasePointerCapture?.(event.pointerId);
+            }
+        } catch {
+            // Pointer capture may already be released.
+        }
+        pointerDragRef.current = null;
+        overKeyRef.current = null;
+        setDragKey(null);
+        setOverKey(null);
+    }, []);
 
     return (
         <>
@@ -339,11 +384,16 @@ export default function Gallery() {
                     can. Showing this to a visitor would advertise a control that
                     does nothing. */}
                 {session && renderedTiles.length > 1 && (
-                    <p className="gallery-status gallery-status--hint" role="note">
-                        <GripVertical size={14} aria-hidden="true" />
-                        Drag a photo to reorder the gallery.
-                        {savingOrder ? " Saving..." : ""}
-                    </p>
+                    <>
+                        <p className="gallery-status gallery-status--hint" role="note">
+                            <GripVertical size={14} aria-hidden="true" />
+                            Drag a photo to reorder the gallery, or use the move buttons on each tile.
+                            {savingOrder ? " Saving..." : ""}
+                        </p>
+                        <div className="sr-only" aria-live="polite" aria-atomic="true">
+                            {orderAnnouncement}
+                        </div>
+                    </>
                 )}
                 {orderError && (
                     <p className="gallery-status gallery-status--error" role="alert">
@@ -356,7 +406,7 @@ export default function Gallery() {
                 than one: the list is ~38 photos, and a single full-width
                 column turns the page into an ~11,000px scroll. */}
             <div className="photo-container mx-auto grid max-w-275 grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3 px-4 pb-50 max-[620px]:grid-cols-2 max-[620px]:gap-2">
-                {renderedTiles.map((photo) => {
+                {renderedTiles.map((photo, index) => {
                     // EVERY tile is draggable for an officer now -- curated photos
                     // included, which is what "some images can't be reordered"
                     // was about. Ordering is a property of the KEY, not of a Drive
@@ -366,78 +416,194 @@ export default function Gallery() {
                     const isDropTarget = overKey === photo.key && dragKey !== null && dragKey !== photo.key;
 
                     return (
-                        <button
+                        <div
                             key={photo.key}
-                            type="button"
-                            draggable={canReorder}
+                            data-tile-key={photo.key}
                             className={[
-                                "group block cursor-pointer border-none bg-none p-0 m-0 focus-visible:rounded-[10px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fontcolor",
+                                "gallery-tile",
                                 canReorder ? "gallery-tile--draggable" : "",
                                 isDragging ? "gallery-tile--dragging" : "",
                                 isDropTarget ? "gallery-tile--drop-target" : "",
                             ]
                                 .filter(Boolean)
                                 .join(" ")}
-                            onDragStart={(event) => {
-                                if (!canReorder) return;
-                                setDragKey(photo.key);
-                                setOrderError(null);
-                                // Firefox will not start a drag without data, and
-                                // `effectAllowed` is what makes the cursor read as
-                                // "move" instead of "copy".
-                                event.dataTransfer.effectAllowed = "move";
-                                event.dataTransfer.setData("text/plain", photo.key);
-                            }}
-                            onDragOver={(event) => {
-                                if (!canReorder || dragKey === null) return;
-                                // preventDefault is what marks the tile a valid
-                                // drop target; without it `drop` never fires.
-                                event.preventDefault();
-                                event.dataTransfer.dropEffect = "move";
-                                // Guarded: dragover fires continuously, and an
-                                // unguarded setState re-renders the whole grid on
-                                // every pointer move.
-                                if (overKey !== photo.key) setOverKey(photo.key);
-                            }}
-                            onDrop={(event) => {
-                                if (!canReorder) return;
-                                event.preventDefault();
-                                if (dragKey !== null) reorderTo(dragKey, photo.key);
-                                setDragKey(null);
-                                setOverKey(null);
-                            }}
-                            onDragEnd={() => {
-                                // Always clear, including a cancelled drag (Escape,
-                                // or dropped outside the grid) -- a stuck
-                                // highlight makes the page look broken.
-                                setDragKey(null);
-                                setOverKey(null);
-                                // Record the end so the click that follows a drag
-                                // can be ignored. See `lastDragEndRef`.
-                                lastDragEndRef.current = Date.now();
-                            }}
-                            onClick={() => {
-                                // A drag is usually followed by a click, which
-                                // would pop the lightbox for the photo the
-                                // officer just moved. The window is short enough
-                                // that a deliberate click is never swallowed.
-                                if (Date.now() - lastDragEndRef.current < 250) return;
-                                openPhoto(photo);
-                            }}
                         >
-                            {/* overflow-hidden clips the hover scale-up to the rounded corners. */}
-                            <div className="overflow-hidden rounded-lg">
-                                <img
-                                    src={photo.src}
-                                    alt={photo.alt}
-                                    loading="lazy"
-                                    /* A dragged image intercepts the browser's own
-                                       drag preview without this. */
-                                    draggable={false}
-                                    className="block aspect-4/3 w-full object-cover transition-[transform,box-shadow] duration-300 group-hover:scale-[1.04] group-hover:shadow-[0_8px_16px_rgba(0,0,0,0.12)] dark:group-hover:shadow-[0_8px_16px_rgba(0,0,0,0.3)]"
-                                />
-                            </div>
-                        </button>
+                            <button
+                                type="button"
+                                draggable={canReorder}
+                                className="group block cursor-pointer border-none bg-none p-0 m-0 focus-visible:rounded-[10px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fontcolor gallery-tile__trigger"
+                                onDragStart={(event) => {
+                                    if (!canReorder) return;
+                                    setDragKey(photo.key);
+                                    setOrderError(null);
+                                    // Firefox will not start a drag without data, and
+                                    // `effectAllowed` is what makes the cursor read as
+                                    // "move" instead of "copy".
+                                    event.dataTransfer.effectAllowed = "move";
+                                    event.dataTransfer.setData("text/plain", photo.key);
+                                }}
+                                onDragOver={(event) => {
+                                    if (!canReorder || dragKey === null) return;
+                                    // preventDefault is what marks the tile a valid
+                                    // drop target; without it `drop` never fires.
+                                    event.preventDefault();
+                                    event.dataTransfer.dropEffect = "move";
+                                    // Guarded: dragover fires continuously, and an
+                                    // unguarded setState re-renders the whole grid on
+                                    // every pointer move.
+                                    if (overKey !== photo.key) setOverKey(photo.key);
+                                }}
+                                onDrop={(event) => {
+                                    if (!canReorder) return;
+                                    event.preventDefault();
+                                    if (dragKey !== null) reorderTo(dragKey, photo.key);
+                                    setDragKey(null);
+                                    setOverKey(null);
+                                }}
+                                onDragEnd={() => {
+                                    // Always clear, including a cancelled drag (Escape,
+                                    // or dropped outside the grid) -- a stuck
+                                    // highlight makes the page look broken.
+                                    setDragKey(null);
+                                    setOverKey(null);
+                                    // Record the end so the click that follows a drag
+                                    // can be ignored. See `lastDragEndRef`.
+                                    lastDragEndRef.current = Date.now();
+                                }}
+                                onClick={() => {
+                                    // A drag is usually followed by a click, which
+                                    // would pop the lightbox for the photo the
+                                    // officer just moved. The window is short enough
+                                    // that a deliberate click is never swallowed.
+                                    if (Date.now() - lastDragEndRef.current < 250) return;
+                                    openPhoto(photo);
+                                }}
+                            >
+                                {/* overflow-hidden clips the hover scale-up to the rounded corners. */}
+                                <div className="overflow-hidden rounded-lg">
+                                    <img
+                                        src={photo.src}
+                                        alt={photo.alt}
+                                        loading="lazy"
+                                        decoding="async"
+                                        /* A dragged image intercepts the browser's own
+                                           drag preview without this. */
+                                        draggable={false}
+                                        className="block aspect-4/3 w-full object-cover transition-[transform,box-shadow] duration-300 group-hover:scale-[1.04] group-hover:shadow-[0_8px_16px_rgba(0,0,0,0.12)] dark:group-hover:shadow-[0_8px_16px_rgba(0,0,0,0.3)]"
+                                    />
+                                </div>
+                            </button>
+                            {canReorder && renderedTiles.length > 1 && (
+                                <div className="gallery-tile__controls">
+                                    <button
+                                        type="button"
+                                        className="gallery-tile__move"
+                                        aria-label={`Move ${photo.alt} earlier`}
+                                        aria-disabled={index === 0}
+                                        onClick={() => {
+                                            if (index > 0) reorderByOffset(photo.key, -1);
+                                        }}
+                                    >
+                                        <ChevronLeft size={14} aria-hidden="true" />
+                                    </button>
+                                    <span
+                                        className="gallery-tile__handle"
+                                        aria-hidden="true"
+                                        onPointerDown={(event) => {
+                                            if (!canReorder || event.pointerType === "mouse") return;
+                                            try {
+                                                event.currentTarget.setPointerCapture?.(event.pointerId);
+                                            } catch {
+                                                // Synthetic pointer events in tests may not have an active pointer.
+                                            }
+                                            overKeyRef.current = null;
+                                            pointerDragRef.current = {
+                                                pointerId: event.pointerId,
+                                                key: photo.key,
+                                                startX: event.clientX,
+                                                startY: event.clientY,
+                                                active: false,
+                                                target: event.currentTarget,
+                                            };
+                                        }}
+                                        onPointerMove={(event) => {
+                                            const drag = pointerDragRef.current;
+                                            if (!drag || drag.pointerId !== event.pointerId) return;
+                                            if (!drag.active) {
+                                                const dx = event.clientX - drag.startX;
+                                                const dy = event.clientY - drag.startY;
+                                                if (
+                                                    !Number.isFinite(dx) ||
+                                                    !Number.isFinite(dy) ||
+                                                    Math.hypot(dx, dy) <= 8
+                                                ) {
+                                                    return;
+                                                }
+                                                drag.active = true;
+                                                setDragKey(drag.key);
+                                                setOrderError(null);
+                                            }
+                                            if (typeof document.elementFromPoint === "function") {
+                                                const hit = document.elementFromPoint(event.clientX, event.clientY);
+                                                const targetKey =
+                                                    hit?.closest("[data-tile-key]")?.getAttribute("data-tile-key") ??
+                                                    null;
+                                                if (overKeyRef.current !== targetKey) {
+                                                    overKeyRef.current = targetKey;
+                                                    setOverKey(targetKey);
+                                                }
+                                            }
+                                        }}
+                                        onPointerUp={(event) => {
+                                            const drag = pointerDragRef.current;
+                                            if (!drag || drag.pointerId !== event.pointerId) return;
+                                            try {
+                                                if (drag.target.hasPointerCapture?.(event.pointerId)) {
+                                                    drag.target.releasePointerCapture?.(event.pointerId);
+                                                }
+                                            } catch {
+                                                // Pointer capture may already be released.
+                                            }
+                                            const fromKey = drag.key;
+                                            const wasActive = drag.active;
+                                            const fallbackKey = overKeyRef.current ?? overKey;
+                                            const pointKey =
+                                                typeof document.elementFromPoint === "function"
+                                                    ? (document
+                                                          .elementFromPoint(event.clientX, event.clientY)
+                                                          ?.closest("[data-tile-key]")
+                                                          ?.getAttribute("data-tile-key") ?? null)
+                                                    : null;
+                                            const targetKey = pointKey ?? fallbackKey;
+                                            pointerDragRef.current = null;
+                                            overKeyRef.current = null;
+                                            setDragKey(null);
+                                            setOverKey(null);
+                                            if (wasActive) {
+                                                lastDragEndRef.current = Date.now();
+                                                if (targetKey && targetKey !== fromKey) {
+                                                    reorderTo(fromKey, targetKey);
+                                                }
+                                            }
+                                        }}
+                                        onPointerCancel={clearPointerDrag}
+                                    >
+                                        <GripVertical size={14} />
+                                    </span>
+                                    <button
+                                        type="button"
+                                        className="gallery-tile__move"
+                                        aria-label={`Move ${photo.alt} later`}
+                                        aria-disabled={index === renderedTiles.length - 1}
+                                        onClick={() => {
+                                            if (index < renderedTiles.length - 1) reorderByOffset(photo.key, 1);
+                                        }}
+                                    >
+                                        <ChevronRight size={14} aria-hidden="true" />
+                                    </button>
+                                </div>
+                            )}
+                        </div>
                     );
                 })}
             </div>

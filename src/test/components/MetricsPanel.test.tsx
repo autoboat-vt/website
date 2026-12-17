@@ -130,7 +130,8 @@ describe("MetricsPanel", () => {
             global.fetch = jest.fn().mockRejectedValue(new TypeError("NetworkError")) as unknown as typeof fetch;
             render(<MetricsPanel />);
 
-            const message = await screen.findByText(/could not reach|network/i);
+            const message = await screen.findByRole("alert");
+            expect(message).toHaveTextContent(/could not reach|network/i);
             expect(message.textContent).not.toMatch(/showing the last values received/i);
         });
 
@@ -145,8 +146,14 @@ describe("MetricsPanel", () => {
             await screen.findByText("Error rate");
             fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
 
-            const message = await screen.findByText(/showing the last values received/i);
-            expect(message).toBeInTheDocument();
+            const message = await screen.findByRole("alert");
+            expect(message).toHaveTextContent(/showing the last values received/i);
+            expect(message.className).toContain("text-[#a84100]");
+            expect(message.className).toContain("dark:text-amber-400");
+
+            const footer = screen.getByText(/refreshes every/i);
+            expect(footer.className).toContain("text-hovercolor");
+            expect(footer.className).toContain("opacity-70");
         });
 
         it("pauses polling while hidden and polls immediately on visibilitychange", async () => {

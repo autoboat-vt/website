@@ -1,6 +1,7 @@
 import { Maximize2 } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import Card from "../components/Card";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 
 interface VesselSpec {
     label: string;
@@ -183,7 +184,7 @@ const VESSELS: Vessel[] = [
     },
 ];
 
-function Hotspot({ hotspot }: { hotspot: Hotspot }) {
+function Hotspot({ hotspot, active, onToggle }: { hotspot: Hotspot; active: boolean; onToggle: () => void }) {
     const btnRef = useRef<HTMLButtonElement>(null);
     const tooltipRef = useRef<HTMLSpanElement>(null);
 
@@ -233,10 +234,15 @@ function Hotspot({ hotspot }: { hotspot: Hotspot }) {
         <button
             ref={btnRef}
             type="button"
-            className={`hotspot${hotspot.topTooltip ? " hotspot--top" : ""}`}
+            className={`hotspot${hotspot.topTooltip ? " hotspot--top" : ""}${active ? " is-active" : ""}`}
             style={{ top: hotspot.top, left: hotspot.left }}
             onMouseEnter={measure}
             onFocus={measure}
+            onClick={(e) => {
+                e.stopPropagation();
+                measure();
+                onToggle();
+            }}
             aria-label={`${hotspot.title}: ${hotspot.text}`}
         >
             <span className="hotspot__pin" aria-hidden="true"></span>
@@ -249,19 +255,50 @@ function Hotspot({ hotspot }: { hotspot: Hotspot }) {
 }
 
 function VesselImage({ vessel }: { vessel: Vessel }) {
+    const [activeHotspotTitle, setActiveHotspotTitle] = useState<string | null>(null);
+    const containerRef = useRef<HTMLDivElement>(null);
     const zoom = vessel.imageZoom ?? 1;
     const [oxStr, oyStr] = (vessel.objectPosition ?? "50% 50%").split(/\s+/);
     const ox = Number.parseFloat(oxStr ?? "50") || 50;
     const oy = Number.parseFloat(oyStr ?? "50") || 50;
 
+    useEffect(() => {
+        if (activeHotspotTitle === null) return;
+
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") setActiveHotspotTitle(null);
+        };
+        const handleOutside = (e: Event) => {
+            const target = e.target;
+            const isOwnHotspot =
+                target instanceof Element &&
+                Boolean(containerRef.current?.contains(target)) &&
+                Boolean(target.closest(".hotspot"));
+            if (!isOwnHotspot) setActiveHotspotTitle(null);
+        };
+
+        document.addEventListener("keydown", handleKeyDown);
+        document.addEventListener("pointerdown", handleOutside);
+        document.addEventListener("click", handleOutside);
+        return () => {
+            document.removeEventListener("keydown", handleKeyDown);
+            document.removeEventListener("pointerdown", handleOutside);
+            document.removeEventListener("click", handleOutside);
+        };
+    }, [activeHotspotTitle]);
+
     return (
-        <div className="fleet-image-container relative aspect-4/3 w-full rounded-xl shadow-[0_4px_20px_rgba(0,0,0,0.08)]">
+        <div
+            ref={containerRef}
+            className="fleet-image-container relative aspect-4/3 w-full rounded-xl shadow-[0_4px_20px_rgba(0,0,0,0.08)]"
+        >
             <div className="absolute inset-0 overflow-hidden rounded-xl">
                 <img
                     className="block h-full w-full object-cover"
                     src={vessel.image}
                     alt={vessel.imageAlt}
                     loading={vessel.loading}
+                    decoding={vessel.loading === "lazy" ? "async" : undefined}
                     style={{
                         ...(vessel.objectPosition ? { objectPosition: vessel.objectPosition } : {}),
                         ...(zoom !== 1
@@ -280,6 +317,8 @@ function VesselImage({ vessel }: { vessel: Vessel }) {
                 return (
                     <Hotspot
                         key={h.title}
+                        active={activeHotspotTitle === h.title}
+                        onToggle={() => setActiveHotspotTitle((prev) => (prev === h.title ? null : h.title))}
                         hotspot={{
                             ...h,
                             left: `${ox + zoom * (left - ox)}%`,
@@ -293,47 +332,41 @@ function VesselImage({ vessel }: { vessel: Vessel }) {
 }
 
 function VesselImageModal({ vessel, onClose }: { vessel: Vessel; onClose: () => void }) {
+    const panelRef = useRef<HTMLDivElement>(null);
     const closeBtnRef = useRef<HTMLButtonElement>(null);
-    const lastActiveRef = useRef<HTMLElement | null>(null);
+    const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [isOpen, setIsOpen] = useState(false);
     const [mounted, setMounted] = useState(false);
+    const [closing, setClosing] = useState(false);
 
     useEffect(() => {
         setMounted(true);
         const raf = requestAnimationFrame(() => setIsOpen(true));
-        return () => cancelAnimationFrame(raf);
-    }, []);
-
-    useEffect(() => {
-        lastActiveRef.current = document.activeElement as HTMLElement | null;
-        closeBtnRef.current?.focus();
-
-        const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
-        };
-        document.addEventListener("keydown", handleKey);
-
         return () => {
-            document.removeEventListener("keydown", handleKey);
-            lastActiveRef.current?.focus?.();
-        };
-    }, [onClose]);
-
-    // Lock background scroll while the modal is mounted. Capture the
-    // pre-lock value and restore it on cleanup so we never leave the
-    // page stuck with overflow:hidden.
-    useEffect(() => {
-        const { overflow } = document.body.style;
-        document.body.style.overflow = "hidden";
-        return () => {
-            document.body.style.overflow = overflow;
+            cancelAnimationFrame(raf);
+            if (closeTimerRef.current !== null) {
+                clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = null;
+            }
         };
     }, []);
 
     const handleClose = () => {
+        if (closeTimerRef.current !== null) return;
+        setClosing(true);
         setIsOpen(false);
-        setTimeout(onClose, 200);
+        closeTimerRef.current = setTimeout(() => {
+            closeTimerRef.current = null;
+            onClose();
+        }, 200);
     };
+
+    useDialogFocusTrap({
+        active: mounted && !closing,
+        containerRef: panelRef,
+        onEscape: handleClose,
+        initialFocusRef: closeBtnRef,
+    });
 
     const handleBackdropClick = (e: MouseEvent<HTMLDivElement>) => {
         if (e.target === e.currentTarget) handleClose();
@@ -352,7 +385,7 @@ function VesselImageModal({ vessel, onClose }: { vessel: Vessel; onClose: () => 
                 if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) handleClose();
             }}
         >
-            <div className="vessel-image-modal__panel">
+            <div ref={panelRef} className="vessel-image-modal__panel">
                 <button
                     type="button"
                     ref={closeBtnRef}
@@ -377,6 +410,7 @@ function FleetCard({ vessel, onImageClick }: { vessel: Vessel; onImageClick: () 
                 tabIndex={0}
                 onClick={onImageClick}
                 onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         onImageClick();
@@ -387,7 +421,7 @@ function FleetCard({ vessel, onImageClick }: { vessel: Vessel; onImageClick: () 
             >
                 <VesselImage vessel={vessel} />
             </div>
-            <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-black/50 dark:text-white/50">
+            <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-black/60 dark:text-white/60">
                 <Maximize2 size={12} aria-hidden="true" />
                 Click image to expand
             </p>

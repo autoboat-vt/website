@@ -1,5 +1,6 @@
 import { ArrowRight, ArrowUpRight, Heart, Landmark, Mail } from "lucide-react";
 import Card from "../components/Card";
+import { TEAM_EMAIL, TEAM_MAILTO, VT_GIVING_URL } from "../lib/team";
 
 interface Sponsor {
     name: string;
@@ -42,6 +43,7 @@ function SponsorCard({ sponsor }: { sponsor: Sponsor }) {
                         src={sponsor.logo}
                         alt={`${sponsor.name} logo`}
                         loading="lazy"
+                        decoding="async"
                         className="relative max-h-20 max-w-[75%] object-contain"
                     />
                 ) : (
@@ -58,7 +60,7 @@ function SponsorCard({ sponsor }: { sponsor: Sponsor }) {
                             className="inline-flex items-start gap-1.5 no-underline transition-colors hover:text-hovercolor"
                         >
                             {sponsor.name}
-                            <ArrowUpRight size={16} className="mt-0.5 shrink-0 opacity-60" />
+                            <ArrowUpRight size={16} className="mt-0.5 shrink-0 opacity-60" aria-hidden="true" />
                             <span className="sr-only"> (opens in a new tab)</span>
                         </a>
                     ) : (
@@ -111,25 +113,20 @@ export default function Sponsors() {
                 </p>
                 <p className="mb-6">
                     To discuss sponsorship opportunities, reach out to us at{" "}
-                    <a href="mailto:autoboat@vt.edu" className="text-fontcolor underline decoration-current">
-                        autoboat@vt.edu
+                    <a href={TEAM_MAILTO} className="text-fontcolor underline decoration-current">
+                        {TEAM_EMAIL}
                     </a>
                     . If you'd like to make a direct donation, you can do so via Virginia Tech's giving portal below.
                 </p>
                 <div className="cta-actions mt-6 flex flex-wrap gap-4">
-                    <a
-                        href="https://giving.adv.vt.edu/gift?fund=821082&amt=25&frequency=onetime&desc=AutoBoat%20Design%20Team"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn btn--primary"
-                    >
-                        <Heart size={18} className="btn__icon" />
+                    <a href={VT_GIVING_URL} target="_blank" rel="noopener noreferrer" className="btn btn--primary">
+                        <Heart size={18} className="btn__icon" aria-hidden="true" />
                         Make a Gift / Donate
-                        <ArrowRight size={18} className="btn__icon" />
+                        <ArrowRight size={18} className="btn__icon" aria-hidden="true" />
                         <span className="sr-only"> (opens in a new tab)</span>
                     </a>
-                    <a href="mailto:autoboat@vt.edu" className="btn btn--outline">
-                        <Mail size={18} className="btn__icon" />
+                    <a href={TEAM_MAILTO} className="btn btn--outline">
+                        <Mail size={18} className="btn__icon" aria-hidden="true" />
                         Contact Us
                     </a>
                 </div>

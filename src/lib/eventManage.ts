@@ -226,6 +226,66 @@ export function clearSession(): void {
     notifySessionChange();
 }
 
+/** Request timeout in ms for management API calls. */
+const MANAGE_TIMEOUT_MS = 8_000;
+
+/**
+ * Fetch wrapper with timeout. Preserves any caller-supplied AbortSignal while
+ * enforcing an upper bound so stalled Worker/Discord calls surface a clear
+ * error instead of leaving UI controls spinning indefinitely.
+ */
+async function fetchWithTimeout(
+    url: string,
+    init: RequestInit = {},
+    timeoutMs: number = MANAGE_TIMEOUT_MS,
+): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), timeoutMs);
+
+    const callerSignal = init.signal;
+    const onCallerAbort = () => controller.abort(callerSignal?.reason);
+    if (callerSignal) {
+        if (callerSignal.aborted) {
+            controller.abort(callerSignal.reason);
+        } else {
+            callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+        }
+    }
+
+    try {
+        return await fetch(url, { ...init, signal: controller.signal });
+    } catch (err) {
+        if (callerSignal?.aborted) throw err;
+        if (controller.signal.aborted) {
+            throw new ManageError("Request timed out. Please try again.", 504);
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+        if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+}
+
+/**
+ * Parse a 2xx response as JSON, guarding against proxies/intermediaries that
+ * return non-JSON bodies or 2xx JSON `{ error: "..." }` payloads.
+ */
+async function parseJsonBody(res: Response, fallbackMessage: string): Promise<unknown> {
+    let body: unknown;
+    try {
+        body = await res.json();
+    } catch {
+        throw new ManageError(fallbackMessage, 502);
+    }
+    if (typeof body === "object" && body !== null) {
+        const candidate = body as Record<string, unknown>;
+        if (typeof candidate.error === "string" && candidate.error) {
+            throw new ManageError(candidate.error, 502);
+        }
+    }
+    return body;
+}
+
 /** Read one of our JSON error bodies, tolerating a non-JSON response. */
 async function errorFromResponse(res: Response): Promise<ManageError> {
     let body: Record<string, unknown> = {};
@@ -285,9 +345,10 @@ export async function beginLogin(
     const endpoint = returnTo
         ? `${MANAGE_URL}/auth/url?return=${encodeURIComponent(returnTo)}`
         : `${MANAGE_URL}/auth/url`;
-    const res = await fetch(endpoint, { cache: "no-store" });
+    const res = await fetchWithTimeout(endpoint, { cache: "no-store" });
     if (!res.ok) throw await errorFromResponse(res);
-    const body = (await res.json()) as { url?: unknown };
+    const parsed = await parseJsonBody(res, "Discord login returned an unusable response.");
+    const body = (typeof parsed === "object" && parsed !== null ? parsed : {}) as { url?: unknown };
     if (typeof body.url !== "string" || !body.url) {
         throw new ManageError("Discord login is misconfigured.", 503);
     }
@@ -302,7 +363,7 @@ export async function beginLogin(
  * login, or a misconfigured Worker.
  */
 export async function completeLogin(code: string, state: string): Promise<ManageSession> {
-    const res = await fetch(`${MANAGE_URL}/auth/callback`, {
+    const res = await fetchWithTimeout(`${MANAGE_URL}/auth/callback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, state }),
@@ -310,7 +371,8 @@ export async function completeLogin(code: string, state: string): Promise<Manage
     });
     if (!res.ok) throw await errorFromResponse(res);
 
-    const body = (await res.json()) as {
+    const parsed = await parseJsonBody(res, "Discord returned an unusable login response.");
+    const body = (typeof parsed === "object" && parsed !== null ? parsed : {}) as {
         token?: unknown;
         name?: unknown;
         expiresIn?: unknown;
@@ -384,7 +446,7 @@ export interface CreateEventResult {
  * account lost the officer role).
  */
 export async function createEvent(session: ManageSession, input: CreateEventInput): Promise<CreateEventResult> {
-    const res = await fetch(`${MANAGE_URL}/events`, {
+    const res = await fetchWithTimeout(`${MANAGE_URL}/events`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -394,7 +456,11 @@ export async function createEvent(session: ManageSession, input: CreateEventInpu
         cache: "no-store",
     });
     if (!res.ok) throw await errorFromResponse(res);
-    return (await res.json()) as CreateEventResult;
+    const body = await parseJsonBody(res, "The server returned an unusable response when creating the event.");
+    if (typeof body !== "object" || body === null) {
+        throw new ManageError("The server returned an unusable response when creating the event.", 502);
+    }
+    return body as CreateEventResult;
 }
 
 /**
@@ -414,7 +480,7 @@ export async function deleteEvent(session: ManageSession, eventId: string): Prom
         // message is about the id, which is more confusing than this.
         throw new ManageError("That event cannot be deleted because its id is invalid.", 400);
     }
-    const res = await fetch(`${MANAGE_URL}/events/${eventId}`, {
+    const res = await fetchWithTimeout(`${MANAGE_URL}/events/${eventId}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${session.token}` },
         cache: "no-store",
@@ -443,11 +509,15 @@ export interface ArchiveReconcileResult {
  * explains which.
  */
 export async function reconcileArchive(session: ManageSession): Promise<ArchiveReconcileResult> {
-    const res = await fetch(`${MANAGE_URL}/archive/reconcile`, {
+    const res = await fetchWithTimeout(`${MANAGE_URL}/archive/reconcile`, {
         method: "POST",
         headers: { Authorization: `Bearer ${session.token}` },
         cache: "no-store",
     });
     if (!res.ok) throw await errorFromResponse(res);
-    return (await res.json()) as ArchiveReconcileResult;
+    const body = await parseJsonBody(res, "The server returned an unusable reconcile response.");
+    if (typeof body !== "object" || body === null || (body as { reconciled?: unknown }).reconciled !== true) {
+        throw new ManageError("The server returned an unusable reconcile response.", 502);
+    }
+    return body as ArchiveReconcileResult;
 }

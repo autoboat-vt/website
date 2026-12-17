@@ -61,13 +61,18 @@ describe("Gallery page", () => {
         jest.restoreAllMocks();
     });
 
-    it("renders every curated image when Drive has none", async () => {
+    it("renders every curated image when Drive has none with async decoding", async () => {
         // The curated set is a complete gallery on its own.
         mockManifest({ syncedAt: null, images: [], pending: 0, warning: null });
         const { container } = render(<Gallery />);
 
         await waitFor(() => {
-            expect(container.querySelectorAll(".photo-container img")).toHaveLength(curatedCount);
+            const imgs = Array.from(container.querySelectorAll(".photo-container img"));
+            expect(imgs).toHaveLength(curatedCount);
+            for (const img of imgs) {
+                expect(img).toHaveAttribute("loading", "lazy");
+                expect(img).toHaveAttribute("decoding", "async");
+            }
         });
     });
 
@@ -202,14 +207,20 @@ describe("Gallery page", () => {
 
         await waitFor(() => {
             expect(screen.getByRole("button", { name: /^add photos$/i })).toBeInTheDocument();
-            expect(container.querySelector(".photo-container > button")).toHaveAttribute("draggable", "true");
+            expect(container.querySelector(".photo-container .gallery-tile__trigger")).toHaveAttribute(
+                "draggable",
+                "true",
+            );
         });
 
         fireEvent.click(screen.getByRole("button", { name: /^add photos$/i }));
         fireEvent.click(screen.getByRole("button", { name: /sign out/i }));
 
         await waitFor(() => {
-            expect(container.querySelector(".photo-container > button")).toHaveAttribute("draggable", "false");
+            expect(container.querySelector(".photo-container .gallery-tile__trigger")).toHaveAttribute(
+                "draggable",
+                "false",
+            );
         });
 
         globalThis.localStorage?.clear();
@@ -241,7 +252,7 @@ describe("Gallery page drag to reorder", () => {
 
     /** Grid tiles, in render order. The curated photos follow the Drive ones. */
     function tiles(container: HTMLElement): HTMLElement[] {
-        return Array.from(container.querySelectorAll(".photo-container > button")) as HTMLElement[];
+        return Array.from(container.querySelectorAll(".photo-container .gallery-tile__trigger")) as HTMLElement[];
     }
 
     /** Names of the first `count` tiles, by alt text. */
@@ -413,6 +424,178 @@ describe("Gallery page drag to reorder", () => {
             expect(screen.getByRole("dialog")).toBeInTheDocument();
         });
     });
+
+    function firePointer(
+        target: Element,
+        type: "pointerdown" | "pointermove" | "pointerup" | "pointercancel",
+        props: { pointerId: number; pointerType: string; clientX?: number; clientY?: number },
+    ) {
+        const event = new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: props.clientX ?? 0,
+            clientY: props.clientY ?? 0,
+        });
+        Object.defineProperty(event, "pointerId", { value: props.pointerId });
+        Object.defineProperty(event, "pointerType", { value: props.pointerType });
+        fireEvent(target, event);
+    }
+
+    it("does not render tile move buttons for a visitor", async () => {
+        mockWithOrder();
+        render(<Gallery />);
+
+        await screen.findByAltText("alpha");
+        expect(screen.queryByRole("button", { name: /^move .* earlier$/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /^move .* later$/i })).not.toBeInTheDocument();
+    });
+
+    it("reorders tiles via keyboard move buttons and updates aria-live announcement", async () => {
+        signIn();
+        const writes: unknown[] = [];
+        mockWithOrder(writes);
+        const { container } = render(<Gallery />);
+
+        const earlierFirst = await screen.findByRole("button", { name: "Move alpha earlier" });
+        expect(earlierFirst).toHaveAttribute("aria-disabled", "true");
+        expect(earlierFirst).not.toBeDisabled();
+
+        // Clicking an aria-disabled boundary button does nothing.
+        fireEvent.click(earlierFirst);
+        expect(writes).toHaveLength(0);
+
+        const moveBravoEarlier = screen.getByRole("button", { name: "Move bravo earlier" });
+        moveBravoEarlier.focus();
+        fireEvent.click(moveBravoEarlier);
+
+        await waitFor(() => {
+            expect(writes).toHaveLength(1);
+            expect(screen.queryByText(/saving\.\.\./i)).not.toBeInTheDocument();
+        });
+        const sent = writes[0] as { keys: string[] };
+        expect(sent.keys.slice(0, 3)).toEqual(["drive:bravo", "drive:alpha", "drive:charlie"]);
+        expect(firstAlts(container, 3)).toEqual(["bravo", "alpha", "charlie"]);
+
+        // Now bravo is first, and focus stays on the button (not dropped to body).
+        const bravoEarlierAfter = screen.getByRole("button", { name: "Move bravo earlier" });
+        expect(bravoEarlierAfter).toHaveAttribute("aria-disabled", "true");
+        expect(bravoEarlierAfter).not.toBeDisabled();
+        expect(document.activeElement).not.toBe(document.body);
+
+        const liveRegion = container.querySelector('[aria-live="polite"]');
+        expect(liveRegion?.textContent).toMatch(/moved bravo to position 1 of/i);
+    });
+
+    it("moves a tile later and clears the aria-live announcement when saving fails", async () => {
+        signIn();
+        mockWithOrder([], false);
+        const { container } = render(<Gallery />);
+
+        const moveAlphaLater = await screen.findByRole("button", { name: "Move alpha later" });
+        fireEvent.click(moveAlphaLater);
+
+        await waitFor(() => {
+            expect(screen.getByRole("alert")).toHaveTextContent(/nope/i);
+        });
+        const liveRegion = container.querySelector('[aria-live="polite"]');
+        expect(liveRegion?.textContent).toBe("");
+        expect(firstAlts(container, 3)).toEqual(["alpha", "bravo", "charlie"]);
+    });
+
+    it("clears the officer session when reorderTo receives a 401 ManageError", async () => {
+        signIn();
+        globalThis.fetch = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/manage/gallery/order") && init?.method === "PUT") {
+                return { ok: false, status: 401, json: async () => ({ error: "Session expired." }) };
+            }
+            return { ok: true, status: 200, json: async () => MANIFEST };
+        }) as unknown as typeof fetch;
+
+        const { container } = render(<Gallery />);
+        const moveAlphaLater = await screen.findByRole("button", { name: "Move alpha later" });
+
+        fireEvent.click(moveAlphaLater);
+
+        await waitFor(() => {
+            expect(screen.getByRole("alert")).toHaveTextContent(/session expired/i);
+        });
+        expect(globalThis.localStorage.getItem("autoboat.calendar.session")).toBeNull();
+        expect(screen.queryByRole("button", { name: /^move .* earlier$/i })).not.toBeInTheDocument();
+        expect(firstAlts(container, 3)).toEqual(["alpha", "bravo", "charlie"]);
+    });
+
+    it("reorders via touch pointer drag on the handle and suppresses trailing click", async () => {
+        signIn();
+        const writes: unknown[] = [];
+        mockWithOrder(writes);
+        const { container } = render(<Gallery />);
+
+        await screen.findByAltText("alpha");
+        const handles = Array.from(container.querySelectorAll(".gallery-tile__handle")) as HTMLElement[];
+        const tileWrappers = Array.from(container.querySelectorAll("[data-tile-key]")) as HTMLElement[];
+        expect(handles.length).toBeGreaterThanOrEqual(3);
+
+        const prevElementFromPoint = document.elementFromPoint;
+        document.elementFromPoint = jest.fn().mockReturnValue(tileWrappers[2] as Element);
+        try {
+            const firstHandle = handles[0] as HTMLElement;
+            firePointer(firstHandle, "pointerdown", { pointerId: 1, pointerType: "touch", clientX: 10, clientY: 10 });
+            // Small jitter within 8px does not activate drag.
+            firePointer(firstHandle, "pointermove", { pointerId: 1, pointerType: "touch", clientX: 14, clientY: 12 });
+            expect(tileWrappers[0]).not.toHaveClass("gallery-tile--dragging");
+
+            // Move past 8px threshold onto tile 3.
+            firePointer(firstHandle, "pointermove", { pointerId: 1, pointerType: "touch", clientX: 100, clientY: 10 });
+            expect(tileWrappers[0]).toHaveClass("gallery-tile--dragging");
+            expect(tileWrappers[2]).toHaveClass("gallery-tile--drop-target");
+
+            firePointer(firstHandle, "pointerup", { pointerId: 1, pointerType: "touch", clientX: 100, clientY: 10 });
+            // Trailing synthetic click must not open the lightbox.
+            fireEvent.click(tiles(container)[2] as HTMLElement);
+        } finally {
+            document.elementFromPoint = prevElementFromPoint;
+        }
+
+        await waitFor(() => {
+            expect(writes).toHaveLength(1);
+            expect(screen.queryByText(/saving\.\.\./i)).not.toBeInTheDocument();
+        });
+        const sent = writes[0] as { keys: string[] };
+        expect(sent.keys.slice(0, 3)).toEqual(["drive:bravo", "drive:charlie", "drive:alpha"]);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("ignores mouse pointer events and clears state on pointercancel", async () => {
+        signIn();
+        const writes: unknown[] = [];
+        mockWithOrder(writes);
+        const { container } = render(<Gallery />);
+
+        await screen.findByAltText("alpha");
+        const handles = Array.from(container.querySelectorAll(".gallery-tile__handle")) as HTMLElement[];
+        const tileWrappers = Array.from(container.querySelectorAll("[data-tile-key]")) as HTMLElement[];
+        const firstHandle = handles[0] as HTMLElement;
+
+        const prevElementFromPoint = document.elementFromPoint;
+        document.elementFromPoint = jest.fn().mockReturnValue(tileWrappers[2] as Element);
+        try {
+            // Mouse pointerDown is ignored in favor of native HTML5 drag.
+            firePointer(firstHandle, "pointerdown", { pointerId: 2, pointerType: "mouse", clientX: 0, clientY: 0 });
+            firePointer(firstHandle, "pointermove", { pointerId: 2, pointerType: "mouse", clientX: 100, clientY: 0 });
+            firePointer(firstHandle, "pointerup", { pointerId: 2, pointerType: "mouse", clientX: 100, clientY: 0 });
+            expect(writes).toHaveLength(0);
+
+            // Touch pointerCancel clears drag highlight without reordering.
+            firePointer(firstHandle, "pointerdown", { pointerId: 3, pointerType: "touch", clientX: 0, clientY: 0 });
+            firePointer(firstHandle, "pointermove", { pointerId: 3, pointerType: "touch", clientX: 50, clientY: 0 });
+            expect(tileWrappers[0]).toHaveClass("gallery-tile--dragging");
+            firePointer(firstHandle, "pointercancel", { pointerId: 3, pointerType: "touch" });
+            expect(tileWrappers[0]).not.toHaveClass("gallery-tile--dragging");
+            expect(writes).toHaveLength(0);
+        } finally {
+            document.elementFromPoint = prevElementFromPoint;
+        }
+    });
 });
 
 /**
@@ -526,7 +709,7 @@ describe("Gallery photo permalinks", () => {
         const { container } = render(<Gallery />);
 
         await waitFor(() => expect(container.querySelectorAll(".photo-container img").length).toBeGreaterThan(0));
-        fireEvent.click(container.querySelector(".photo-container > button") as HTMLElement);
+        fireEvent.click(container.querySelector(".photo-container .gallery-tile__trigger") as HTMLElement);
 
         await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
         expect(screen.getByRole("button", { name: /copy link/i })).toBeInTheDocument();
@@ -543,7 +726,7 @@ describe("Gallery photo permalinks", () => {
         const { container } = render(<Gallery />);
 
         await waitFor(() => expect(container.querySelectorAll(".photo-container img").length).toBeGreaterThan(0));
-        fireEvent.click(container.querySelector(".photo-container > button") as HTMLElement);
+        fireEvent.click(container.querySelector(".photo-container .gallery-tile__trigger") as HTMLElement);
 
         await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
         // Navigated to /gallery/<slug>, not left on the bare grid.
@@ -566,7 +749,7 @@ describe("Gallery photo permalinks", () => {
         const { container } = render(<Gallery />);
 
         await waitFor(() => expect(container.querySelectorAll(".photo-container img").length).toBeGreaterThan(0));
-        fireEvent.click(container.querySelector(".photo-container > button") as HTMLElement);
+        fireEvent.click(container.querySelector(".photo-container .gallery-tile__trigger") as HTMLElement);
 
         await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
         expect(screen.getByRole("button", { name: /copy link/i })).toBeInTheDocument();

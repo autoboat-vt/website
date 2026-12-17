@@ -8,6 +8,7 @@
  */
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import EventModal from "../../components/EventModal";
 import type { CalendarEvent, ExpandedOccurrence } from "../../lib/discord";
 import { clearSession, MANAGE_URL } from "../../lib/eventManage";
@@ -252,5 +253,60 @@ describe("officer delete control", () => {
         await waitFor(() => {
             expect(screen.queryByRole("button", { name: /delete event/i })).not.toBeInTheDocument();
         });
+    });
+});
+
+describe("focus trap and modal lifecycle", () => {
+    afterEach(() => {
+        document.body.style.overflow = "";
+    });
+
+    it("locks body overflow, traps Tab/Shift+Tab, recovers from dynamic button unmount, and restores focus on Escape", () => {
+        seedSession();
+
+        function Wrapper() {
+            const [open, setOpen] = useState(false);
+            return (
+                <>
+                    <button type="button" onClick={() => setOpen(true)}>
+                        Open event
+                    </button>
+                    <EventModal occurrence={open ? makeOccurrence() : null} onClose={() => setOpen(false)} />
+                </>
+            );
+        }
+
+        render(<Wrapper />);
+        const trigger = screen.getByRole("button", { name: "Open event" });
+        trigger.focus();
+        fireEvent.click(trigger);
+
+        const closeBtn = screen.getByRole("button", { name: "Close" });
+        const deleteBtn = screen.getByRole("button", { name: /delete event/i });
+
+        expect(document.activeElement).toBe(closeBtn);
+        expect(document.body.style.overflow).toBe("hidden");
+
+        fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+        expect(document.activeElement).toBe(deleteBtn);
+
+        fireEvent.keyDown(document, { key: "Tab" });
+        expect(document.activeElement).toBe(closeBtn);
+
+        // Clicking Delete event unmounts that button while it was focused.
+        deleteBtn.focus();
+        fireEvent.click(deleteBtn);
+        expect(screen.queryByRole("button", { name: /delete event/i })).not.toBeInTheDocument();
+
+        // Tab/Shift+Tab should recover focus inside the modal rather than escaping.
+        fireEvent.keyDown(document, { key: "Tab" });
+        expect(document.activeElement).toBe(closeBtn);
+
+        fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: /^cancel$/i }));
+
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(document.body.style.overflow).toBe("");
+        expect(document.activeElement).toBe(trigger);
     });
 });

@@ -3,7 +3,7 @@ import type { BoatWithPosition } from "../lib/telemetry";
 
 /**
  * A single telemetry sample captured at time `t` (ms epoch).
- * Fields are optional — a boat may report speed but not distance, or
+ * Fields are optional - a boat may report speed but not distance, or
  * vice versa. The plot components filter to the field they care about.
  */
 export interface BoatSample {
@@ -28,7 +28,7 @@ const MAX_AGE_MS = 5 * 60 * 1000;
  * history is session-scoped and resets on page reload.
  *
  * Uses a ref for `boats` so the effect's dependency array is just
- * `[lastUpdated]` — this fires exactly once per poll, avoiding
+ * `[lastUpdated]` - this fires exactly once per poll, avoiding
  * double-appending in React StrictMode (dev).
  */
 export function useBoatHistory(boats: BoatWithPosition[], lastUpdated: number | null): BoatHistoryMap {

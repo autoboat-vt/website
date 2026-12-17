@@ -1,6 +1,6 @@
 /**
  * Test mock for the BoatMarker component. The real component builds a
- * Leaflet divIcon with inline SVG, which requires Leaflet's renderer —
+ * Leaflet divIcon with inline SVG, which requires Leaflet's renderer -
  * unnecessary in jsdom. This stub renders a div tagged with the boat id so
  * tests can assert which boats were placed on the map.
  */

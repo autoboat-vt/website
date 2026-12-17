@@ -29,6 +29,7 @@ const Calendar = lazy(() => import("./pages/Calendar"));
 const BlockDropPage = lazy(() => import("./pages/BlockDrop"));
 const Fleet = lazy(() => import("./pages/Fleet"));
 const Gallery = lazy(() => import("./pages/Gallery"));
+const Games = lazy(() => import("./pages/Games"));
 const LiveMap = lazy(() => import("./pages/LiveMap"));
 const Metrics = lazy(() => import("./pages/Metrics"));
 const MinesweeperPage = lazy(() => import("./pages/Minesweeper"));
@@ -60,7 +61,7 @@ interface RouteErrorBoundaryState {
     hasError: boolean;
 }
 
-class RouteErrorBoundary extends Component<{ children: ReactNode }, RouteErrorBoundaryState> {
+export class RouteErrorBoundary extends Component<{ children: ReactNode }, RouteErrorBoundaryState> {
     override state: RouteErrorBoundaryState = { hasError: false };
 
     static getDerivedStateFromError(): RouteErrorBoundaryState {
@@ -139,8 +140,11 @@ export default function App() {
 
     return (
         <>
+            <a href="#main-content" className="skip-link">
+                Skip to main content
+            </a>
             <Header />
-            <main>
+            <main id="main-content" tabIndex={-1}>
                 <RouteErrorBoundary key={location.pathname}>
                     <Suspense fallback={<RouteFallback />}>
                         <Routes>
@@ -154,6 +158,7 @@ export default function App() {
                             <Route path="/gallery/:photoId" element={<Gallery />} />
                             <Route path="/live" element={<LiveMap />} />
                             <Route path="/metrics" element={<Metrics />} />
+                            <Route path="/games" element={<Games />} />
                             <Route path="/games/word-guess" element={<WordGuessPage />} />
                             <Route path="/games/block-drop" element={<BlockDropPage />} />
                             <Route path="/games/2048" element={<TwentyFortyEightPage />} />

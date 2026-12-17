@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 
 interface ImageModalProps {
     src?: string;
@@ -18,10 +19,8 @@ interface ImageModalProps {
 }
 
 export default function ImageModal({ src, alt, caption, onClose, actions }: ImageModalProps) {
+    const panelRef = useRef<HTMLDivElement>(null);
     const closeBtnRef = useRef<HTMLButtonElement>(null);
-    const lastActiveRef = useRef<HTMLElement | null>(null);
-    const onCloseRef = useRef(onClose);
-    onCloseRef.current = onClose;
     const [isOpen, setIsOpen] = useState(false);
     const [mounted, setMounted] = useState(false);
 
@@ -40,23 +39,12 @@ export default function ImageModal({ src, alt, caption, onClose, actions }: Imag
         }
     }, [src, mounted]);
 
-    // Focus management + keyboard handling (active only while open)
-    useEffect(() => {
-        if (!src) return;
-
-        lastActiveRef.current = document.activeElement as HTMLElement | null;
-        closeBtnRef.current?.focus();
-
-        const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onCloseRef.current();
-        };
-        document.addEventListener("keydown", handleKey);
-
-        return () => {
-            document.removeEventListener("keydown", handleKey);
-            lastActiveRef.current?.focus?.();
-        };
-    }, [src]);
+    useDialogFocusTrap({
+        active: Boolean(src) && mounted,
+        containerRef: panelRef,
+        onEscape: onClose,
+        initialFocusRef: closeBtnRef,
+    });
 
     if (!mounted) return null;
 
@@ -75,7 +63,7 @@ export default function ImageModal({ src, alt, caption, onClose, actions }: Imag
                 if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) onClose();
             }}
         >
-            <div className="relative max-h-[85vh] max-w-[90vw]">
+            <div ref={panelRef} className="relative max-h-[85vh] max-w-[90vw]">
                 <button
                     type="button"
                     className="absolute -top-10 right-0 cursor-pointer border-0 bg-transparent text-3xl leading-none text-white"

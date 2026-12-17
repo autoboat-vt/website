@@ -8,7 +8,7 @@
  * This script copies dist/index.html to each route path so S3 finds a real
  * file, serves it, and the React router takes over once loaded in the browser.
  *
- * Also generates dist/404.html — S3 uses it as the custom error document when
+ * Also generates dist/404.html - S3 uses it as the custom error document when
  * configured, so any truly-unknown path also falls back to the SPA.
  *
  * Run automatically as part of `bun run build` (see package.json scripts).
@@ -18,7 +18,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const distDir = resolve(__dirname, "..", "dist");
+const distDir = process.env.AUTOBOAT_DIST_DIR
+    ? resolve(process.env.AUTOBOAT_DIST_DIR)
+    : resolve(__dirname, "..", "dist");
 const indexHtml = join(distDir, "index.html");
 
 /**

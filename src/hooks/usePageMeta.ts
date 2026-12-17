@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { canonicalUrl, metadataForPath, routerPathForPathname } from "../lib/seo";
+import { canonicalForPathname, metadataForPath, routerPathForPathname } from "../lib/seo";
 
 /**
  * Create-or-update a `<meta>` tag we own.
@@ -47,7 +47,7 @@ export function usePageMeta(): void {
     useEffect(() => {
         const routerPath = routerPathForPathname(pathname);
         const meta = metadataForPath(routerPath);
-        const canonical = canonicalUrl(routerPath);
+        const canonical = canonicalForPathname(pathname);
 
         document.title = meta.title;
         upsertMeta("name", "description", meta.description);

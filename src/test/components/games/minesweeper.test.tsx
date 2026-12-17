@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import Minesweeper, {
     type Board,
     emptyBoard,
@@ -215,5 +215,29 @@ describe("Minesweeper component", () => {
         fireEvent.click(toggle);
         expect(screen.getByText("Flag mode on")).toBeDefined();
         expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    });
+
+    test("clicking a flagged cell on a new board does not plant mines or start the clock", () => {
+        jest.useFakeTimers();
+        try {
+            render(<Minesweeper />);
+            const cell = document.querySelectorAll(".minesweeper__cell")[idx(2, 2)] as HTMLElement;
+
+            // Flag the cell via right-click before any reveal.
+            fireEvent.contextMenu(cell);
+            expect(cell).toHaveClass("minesweeper__cell--flagged");
+            expect(screen.getByText("1 / 10")).toBeInTheDocument();
+
+            // Clicking the flagged cell with Flag mode off must be a no-op.
+            fireEvent.click(cell);
+            expect(document.querySelectorAll(".minesweeper__cell--revealed")).toHaveLength(0);
+
+            act(() => {
+                jest.advanceTimersByTime(3000);
+            });
+            expect(screen.getByText("0s")).toBeInTheDocument();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 });

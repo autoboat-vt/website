@@ -1,5 +1,6 @@
 import { Ban, CalendarDays, ExternalLink, Loader2, MapPin, Repeat, Trash2, X } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { describeRecurrence, describeSeriesEnd, type ExpandedOccurrence, isLocationUrl } from "../lib/discord";
 import {
     clearSession,
@@ -45,10 +46,8 @@ function renderDiscordMarkdown(text: string): React.ReactNode[] {
 }
 
 export default function EventModal({ occurrence, onClose, onDeleted }: EventModalProps) {
+    const panelRef = useRef<HTMLDivElement>(null);
     const closeBtnRef = useRef<HTMLButtonElement>(null);
-    const lastActiveRef = useRef<HTMLElement | null>(null);
-    const onCloseRef = useRef(onClose);
-    onCloseRef.current = onClose;
     const lastOccurrenceRef = useRef<ExpandedOccurrence | null>(occurrence);
     if (occurrence) lastOccurrenceRef.current = occurrence;
     const [isOpen, setIsOpen] = useState(false);
@@ -95,23 +94,12 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
         }
     }, [occurrence, mounted]);
 
-    const openKey = occurrence ? `${occurrence.event.id}:${occurrence.start.getTime()}` : null;
-    useEffect(() => {
-        if (!openKey) return;
-
-        lastActiveRef.current = document.activeElement as HTMLElement | null;
-        closeBtnRef.current?.focus();
-
-        const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onCloseRef.current();
-        };
-        document.addEventListener("keydown", handleKey);
-
-        return () => {
-            document.removeEventListener("keydown", handleKey);
-            lastActiveRef.current?.focus?.();
-        };
-    }, [openKey]);
+    useDialogFocusTrap({
+        active: Boolean(occurrence) && mounted,
+        containerRef: panelRef,
+        onEscape: onClose,
+        initialFocusRef: closeBtnRef,
+    });
 
     const activeOccurrence = occurrence ?? lastOccurrenceRef.current;
     if (!mounted || !activeOccurrence) return null;
@@ -168,7 +156,7 @@ export default function EventModal({ occurrence, onClose, onDeleted }: EventModa
                 if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) onClose();
             }}
         >
-            <div className="event-modal__panel">
+            <div ref={panelRef} className="event-modal__panel">
                 <button
                     type="button"
                     className="event-modal__close"

@@ -42,7 +42,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
-const DIST = join(ROOT, "dist");
+const DIST = process.env.AUTOBOAT_DIST_DIR ? resolve(process.env.AUTOBOAT_DIST_DIR) : join(ROOT, "dist");
 
 const LOADER = join(DIST, "documentation", "index.html");
 const MANIFEST = join(ROOT, "src", "lib", "docsPaths.json");

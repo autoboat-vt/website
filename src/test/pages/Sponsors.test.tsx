@@ -58,13 +58,15 @@ describe("Sponsors page", () => {
         expect(logo).toHaveAttribute("src", "/images/sponsors/polymaker.svg");
     });
 
-    it("lazy-loads sponsor logos", () => {
+    it("lazy-loads sponsor logos with async decoding", () => {
         renderSponsors();
 
-        expect(screen.getByAltText("Polymaker logo")).toHaveAttribute("loading", "lazy");
+        const logo = screen.getByAltText("Polymaker logo");
+        expect(logo).toHaveAttribute("loading", "lazy");
+        expect(logo).toHaveAttribute("decoding", "async");
     });
 
-    it("falls back to an icon for sponsors without a logo", () => {
+    it("falls back to an icon for sponsors without a logo and hides decorative icons", () => {
         // VT College of Engineering has no logo asset -- its card must still
         // render an icon band rather than an empty box or a broken image.
         const { container } = renderSponsors();
@@ -74,5 +76,9 @@ describe("Sponsors page", () => {
         );
         expect(vtCard?.querySelector("img")).toBeNull();
         expect(vtCard?.querySelector("svg")).not.toBeNull();
+
+        for (const svg of container.querySelectorAll("svg")) {
+            expect(svg).toHaveAttribute("aria-hidden", "true");
+        }
     });
 });

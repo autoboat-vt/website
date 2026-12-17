@@ -93,6 +93,20 @@ describe("CalendarSubscribe", () => {
         await waitFor(() => expect(screen.getByText("Copied")).toBeInTheDocument());
     });
 
+    it("does not show Copied when execCommand returns false", async () => {
+        setClipboard(undefined);
+        const execCommand = jest.fn(() => false);
+        Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true, writable: true });
+
+        render(<CalendarSubscribe />);
+        fireEvent.click(screen.getByRole("button", { name: /Subscribe/i }));
+        fireEvent.click(screen.getByRole("button", { name: "Copy feed URL" }));
+
+        await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
+        expect(screen.queryByText("Copied")).not.toBeInTheDocument();
+        expect(document.querySelector("textarea")).toBeNull();
+    });
+
     it("stays usable when the clipboard write is rejected", async () => {
         const writeText = jest.fn(() => Promise.reject(new Error("denied")));
         setClipboard({ writeText });
@@ -162,6 +176,29 @@ describe("CalendarSubscribe", () => {
         expect(screen.getByText(EVENTS_ICS_URL)).toBeInTheDocument();
 
         fireEvent(document, new CustomEvent("autoboat:calendar-dropdown-open", { detail: "calendar-filter" }));
+        expect(screen.queryByText(EVENTS_ICS_URL)).not.toBeInTheDocument();
+    });
+
+    it("closes on Escape and returns focus to the Subscribe toggle button", () => {
+        render(<CalendarSubscribe />);
+        const toggle = screen.getByRole("button", { name: /Subscribe/i });
+        fireEvent.click(toggle);
+        expect(screen.getByText(EVENTS_ICS_URL)).toBeInTheDocument();
+
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(screen.queryByText(EVENTS_ICS_URL)).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(toggle);
+    });
+
+    it("closes on outside pointerdown while staying open on inside pointerdown", () => {
+        render(<CalendarSubscribe />);
+        fireEvent.click(screen.getByRole("button", { name: /Subscribe/i }));
+
+        const urlCode = screen.getByText(EVENTS_ICS_URL);
+        fireEvent.pointerDown(urlCode);
+        expect(screen.getByText(EVENTS_ICS_URL)).toBeInTheDocument();
+
+        fireEvent.pointerDown(document.body);
         expect(screen.queryByText(EVENTS_ICS_URL)).not.toBeInTheDocument();
     });
 });

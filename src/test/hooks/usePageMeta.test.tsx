@@ -92,9 +92,22 @@ describe("usePageMeta", () => {
         expect(metaContent('meta[name="robots"]')).toBe("index, follow");
     });
 
-    it("applies home metadata to an unknown path", () => {
+    it("applies home metadata to an unknown path and canonicalizes to /", () => {
         renderAt("/not-a-real-page");
         expect(document.title).toBe("AutoBoat | VT Autonomous Boat Team");
+        expect(canonicalHref()).toBe("https://autoboat.aoe.vt.edu/");
+        expect(metaContent('meta[property="og:url"]')).toBe("https://autoboat.aoe.vt.edu/");
+    });
+
+    it("preserves case in param route canonical and og:url while lowercasing static routes", () => {
+        const paramView = renderAt("/gallery/AbC123");
+        expect(canonicalHref()).toBe("https://autoboat.aoe.vt.edu/gallery/AbC123/");
+        expect(metaContent('meta[property="og:url"]')).toBe("https://autoboat.aoe.vt.edu/gallery/AbC123/");
+        paramView.unmount();
+
+        renderAt("/OurTeam");
+        expect(canonicalHref()).toBe("https://autoboat.aoe.vt.edu/ourteam/");
+        expect(metaContent('meta[property="og:url"]')).toBe("https://autoboat.aoe.vt.edu/ourteam/");
     });
 
     it("does not stack duplicate tags when navigating between routes", () => {

@@ -17,7 +17,7 @@ import {
  * network, so these run entirely in jsdom without hitting the server.
  *
  * `fetchJson` only consumes `.ok`, `.status`, and `.json()` from the response,
- * so we use a minimal duck-typed stand-in instead of `new Response(...)` —
+ * so we use a minimal duck-typed stand-in instead of `new Response(...)` -
  * jsdom does not expose the Fetch API constructors, and this keeps the tests
  * free of any environment polyfill.
  */
@@ -203,7 +203,7 @@ describe("telemetry client", () => {
                 },
             ];
             const status1 = { latitude: 37.22, longitude: -80.41, speed: 1, heading: 0 };
-            const status2 = { latitude: 0, longitude: 0 }; // GPS sentinel — should yield null position
+            const status2 = { latitude: 0, longitude: 0 }; // GPS sentinel - should yield null position
             const wps1 = [
                 [37.22, -80.41],
                 [37.23, -80.42],
@@ -227,7 +227,7 @@ describe("telemetry client", () => {
             expect(boat1?.position).toEqual({ lat: 37.22, lng: -80.41 });
             expect(boat1?.lastUpdated).not.toBeNull();
             expect(boat1?.waypoints).toEqual(wps1);
-            // Boat 2 sent (0,0) — position should be null (treated as no GPS fix).
+            // Boat 2 sent (0,0) - position should be null (treated as no GPS fix).
             expect(boat2?.position).toBeNull();
             // Boat 2 has no waypoints (server returned []).
             expect(boat2?.waypoints).toBeNull();
@@ -259,7 +259,7 @@ describe("telemetry client", () => {
             expect(boat?.status).toBeNull();
             expect(boat?.position).toBeNull();
             expect(boat?.lastUpdated).toBeNull();
-            // Waypoints fetch is independent — it still succeeds.
+            // Waypoints fetch is independent - it still succeeds.
             expect(boat?.waypoints).toEqual(wps);
         });
 

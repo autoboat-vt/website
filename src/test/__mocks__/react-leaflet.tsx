@@ -26,8 +26,8 @@ function MapContainer({ children }: { children: ReactNode }) {
     return <div data-testid="map-container">{children}</div>;
 }
 
-function TileLayer() {
-    return <div data-testid="tile-layer" />;
+function TileLayer({ attribution }: { attribution?: string }) {
+    return <div data-testid="tile-layer" data-attribution={attribution ?? ""} />;
 }
 
 function Polyline({ positions }: PolylineProps) {

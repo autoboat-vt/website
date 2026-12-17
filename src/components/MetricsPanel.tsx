@@ -149,14 +149,14 @@ function Sparkline({ values, stroke }: { values: number[]; stroke: string }) {
 function MetricTile({ series, stroke }: { series: Series; stroke: string }) {
     // `values` is typed as number[] but a sparse history means the last element
     // is still `number | undefined` under noUncheckedIndexedAccess. Falling back
-    // to null keeps the "—" rendering rather than passing undefined to format().
+    // to null keeps the em dash rendering rather than passing undefined to format().
     const last = series.values[series.values.length - 1];
     const current = last ?? null;
     const Icon = series.icon;
 
     return (
         <div className="rounded-xl border border-cardborder bg-bgcolor/40 p-4">
-            <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide opacity-60">
+            <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-hovercolor opacity-70">
                 {Icon && <Icon size={12} aria-hidden="true" />}
                 {series.label}
             </div>
@@ -180,7 +180,7 @@ function StatTile({ label, value, icon }: { label: string; value: ReactNode; ico
     const Icon = icon;
     return (
         <div className="rounded-xl border border-cardborder bg-bgcolor/40 p-4">
-            <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide opacity-60">
+            <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-hovercolor opacity-70">
                 {Icon && <Icon size={12} aria-hidden="true" />}
                 {label}
             </div>
@@ -311,7 +311,7 @@ export default function MetricsPanel() {
             )}
 
             {error && (
-                <p className="mt-3 flex items-center gap-2 text-sm text-amber-600 dark:text-amber-400">
+                <p role="alert" className="mt-3 flex items-center gap-2 text-sm text-[#a84100] dark:text-amber-400">
                     <AlertCircle size={14} aria-hidden="true" />
                     {payload !== null ? `${error} Showing the last values received.` : error}
                 </p>
@@ -337,7 +337,7 @@ export default function MetricsPanel() {
                         ))}
                     </div>
 
-                    <p className="mt-3 text-xs opacity-50">
+                    <p className="mt-3 text-xs text-hovercolor opacity-70">
                         Updated {new Date(payload.generatedAt).toLocaleTimeString()} · refreshes every{" "}
                         {POLL_INTERVAL_MS / 1000}s
                     </p>

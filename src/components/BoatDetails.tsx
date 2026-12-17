@@ -13,7 +13,7 @@ interface BoatDetailsProps {
  * The boat marker itself is icon-only (no click popup); this component
  * shows the same telemetry fields as always-visible stats so you can read
  * them without interacting with the marker. Fields that the boat hasn't
- * reported are omitted rather than rendered as "—", to keep the grid tidy.
+ * reported are omitted rather than rendered as an em dash, to keep the grid tidy.
  *
  * Rendered inside a `BoatPanel` "Current" tab.
  */
@@ -64,7 +64,8 @@ export default function BoatDetails({ boat }: BoatDetailsProps) {
                 <span className="boat-details__updated">Updated {formatLastSeen(lastUpdated)}</span>
                 {position && (
                     <span className="boat-details__coords">
-                        <MapPin size={11} className="inline" /> {position.lat.toFixed(5)}, {position.lng.toFixed(5)}
+                        <MapPin size={11} className="inline" aria-hidden="true" /> {position.lat.toFixed(5)},{" "}
+                        {position.lng.toFixed(5)}
                     </span>
                 )}
             </footer>

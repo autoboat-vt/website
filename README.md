@@ -17,6 +17,7 @@ React + TypeScript + Vite site for Virginia Tech's AutoBoat team, styled with Ta
 | `/metrics`     | Server Metrics |
 | `/calendar`    | Calendar      |
 | `/gallery`     | Gallery       |
+| `/games`       | Games (hub)   |
 | `/games/word-guess` | Word Guess (game) |
 | `/games/block-drop` | Block Drop (game) |
 | `/games/2048` | 2048 (game) |

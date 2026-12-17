@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# bump-cicd.sh — sync external/cicd/ (vendored tracked files) with upstream main.
+# bump-cicd.sh - sync external/cicd/ (vendored tracked files) with upstream main.
 #
 # `external/cicd/` is a vendored copy of VT's reference S4 CI templates, owned
 # upstream by the s4-hosting-sites/cicd project on code.vt.edu (GitLab). The
@@ -33,12 +33,12 @@ fi
 echo "Cloning upstream cicd main into $TMP_DIR ..."
 git clone --depth 1 --branch main "$UPSTREAM_URL" "$TMP_DIR/upstream"
 
-# Current state — record the upstream HEAD we're syncing from.
+# Current state - record the upstream HEAD we're syncing from.
 upstream_sha="$(git -C "$TMP_DIR/upstream" rev-parse HEAD)"
 echo "upstream main HEAD: $upstream_sha"
 
 # Sync files into $TARGET_DIR, removing anything that no longer exists upstream.
-# Use rsync if available (preserves nothing we care about here — we want a mirror);
+# Use rsync if available (preserves nothing we care about here - we want a mirror);
 # fall back to a portable rm+cp.
 if command -v rsync >/dev/null 2>&1; then
     rsync -a --delete --exclude='.git' "$TMP_DIR/upstream/" "$TARGET_DIR/"
@@ -54,7 +54,7 @@ git add "$TARGET_DIR"
 
 staged_count="$(git diff --cached --name-only -- "$TARGET_DIR" | wc -l | tr -d ' ')"
 if [ "$staged_count" -eq 0 ]; then
-    echo "Already up to date — vendored files match upstream $upstream_sha."
+    echo "Already up to date - vendored files match upstream $upstream_sha."
     exit 0
 fi
 

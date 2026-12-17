@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 /**
- * A branded "URL string" type — a string that has been validated as a URL.
+ * A branded "URL string" type - a string that has been validated as a URL.
  *
  * TypeScript has no built-in URL *string* type (the DOM `URL` class is for
  * parsing/manipulating, not typing). This brand gives compile-time protection
@@ -27,7 +27,7 @@ export function url(s: string): UrlString {
         if (s.startsWith("//")) {
             throw new TypeError(`Protocol-relative URLs are not allowed: ${s}`);
         }
-        // Route-relative path — validate against current origin
+        // Route-relative path - validate against current origin
         new URL(s, globalThis.location?.origin ?? "http://localhost");
     } else {
         const parsed = new URL(s);

@@ -13,15 +13,23 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Virginia Tech official brand colors — single source of truth.
+ * Virginia Tech official brand colors -- single source of truth.
  * Values from brand.vt.edu/identity/color (see src/lib/vtColors.ts for full reference).
 */
 :root {
-    --vt-maroon: #861f41; /* Chicago Maroon — use rgb(from var(--vt-maroon) r g b / a) for alpha variants */
+    --vt-maroon: #861f41; /* Chicago Maroon -- use rgb(from var(--vt-maroon) r g b / a) for alpha variants */
     --vt-burntOrange: #e5751f; /* Burnt Orange */
     --vt-hokieStone: #75787b;
     --vt-white: #ffffff;
     --vt-impactOrange: #ca4f00; /* Use for digital text instead of burnt orange (WCAG AA) */
+
+    /* VT secondary palette (values mirror src/lib/vtColors.ts). */
+    --vt-purple: #642667;
+    --vt-pink: #ce0058;
+    --vt-yellow: #f7ea48;
+    --vt-teal: #508590;
+    --vt-turquoise: #2cd5c4;
+    --vt-grey: #d7d2cb;
 
     /*
      * Subteam colors for calendar events.
@@ -51,7 +59,7 @@
      *
      * WARNING: A new subteam needs BOTH a hue here (light + dark) and a `slug` in
      * `SUBTEAM_CHANNELS`. A slug with no hue falls back to maroon, which is
-     * silent — it looks like the channel just has no color rather than like a
+     * silent -- it looks like the channel just has no color rather than like a
      * missing entry.
      */
     --subteam-default: var(--vt-maroon);
@@ -67,13 +75,13 @@
     --color-fontcolor: #1f1e1d;
     --color-hovercolor: #3a3836;
 
-    /* Card surface tokens — frosted-glass panels. Dark overrides below keep
+    /* Card surface tokens -- frosted-glass panels. Dark overrides below keep
      * cards visually consistent with the warm dark page background instead of
      * looking like a light frost floating on black. */
     --color-card: rgb(255 255 255 / 0.45);
     --color-cardborder: rgb(0 0 0 / 0.06);
 
-    /* VT brand accents — alias the official --vt-* variables defined above. */
+    /* VT brand accents -- alias the official --vt-* variables defined above. */
     --color-accent: var(--vt-maroon);
     --color-accent-2: var(--vt-burntOrange);
 
@@ -108,7 +116,7 @@
     --color-cancelled: var(--vt-impactOrange);
 
     /*
-     * Font configuration — single source of truth.
+     * Font configuration -- single source of truth.
      * To change the site font, edit ONLY these two lines:
      *   1. The @import URL at the very top of this file (loads the font files)
      *   2. --font-app below (the CSS font-family name)
@@ -127,10 +135,10 @@
     --color-fontcolor: #f0eee6;
     --color-hovercolor: #d8d4c8;
     /* Warm, slightly translucent dark card surface to match the dark page
-     * gradient (rgb(47 45 43) ≈ #2f2d2b at the gradient top). */
+     * gradient (rgb(47 45 43) ~= #2f2d2b at the gradient top). */
     --color-card: rgb(52 50 47 / 0.6);
     --color-cardborder: rgb(255 255 255 / 0.1);
-    /* Brand accents unchanged in dark mode — --color-accent/2 alias the
+    /* Brand accents unchanged in dark mode -- --color-accent/2 alias the
      * --vt-* variables on :root, which don't change (brand guidelines permit
      * shading but not tinting of maroon/orange). */
     --nav-height: 72px;
@@ -141,7 +149,7 @@
      * Only lightness changes; each subteam keeps its hue, so a chip stays
      * recognisably "the teal one" when the theme flips. `--subteam-default`
      * mirrors the brightened maroon the calendar already used on dark
-     * (`#b8345c`, the same value as `.dark .kicker` — official Chicago Maroon
+     * (`#b8345c`, the same value as `.dark .kicker` -- official Chicago Maroon
      * is near-invisible against the dark card surface).
      *
      * NOTE: these clear their own 25% tint, but the 35% hover tint pulls several
@@ -183,7 +191,7 @@
         height: 100%;
         /* The header is position: fixed with an opaque background and a high
            z-index, so on mobile it sits on top of the browser's native
-           pull-to-refresh spinner — making the spinner invisible and leaving
+           pull-to-refresh spinner -- making the spinner invisible and leaving
            the user with a confusing "broken" gesture. Disabling the overscroll
            pull-to-refresh behavior on the root scroller prevents the gesture
            from firing at all. Users can still reload via the browser menu.
@@ -222,7 +230,7 @@
 
     /* Keep native UI (scrollbar, form controls, autofill) in sync with the
        theme toggle instead of the OS-level prefers-color-scheme. The browser
-       renders native widgets in the matching scheme automatically — no custom
+       renders native widgets in the matching scheme automatically -- no custom
        ::-webkit-scrollbar rules needed. */
     :root {
         color-scheme: light;
@@ -325,6 +333,10 @@
         text-align: center;
     }
 
+    main:focus {
+        outline: none;
+    }
+
     main img {
         display: block;
         margin-left: auto;
@@ -338,7 +350,7 @@
         right: 0;
         z-index: 1000;
         /* Opaque (not glassmorphic) so the logo and wordmark render on the
-           same background on every page — otherwise the translucent header
+           same background on every page -- otherwise the translucent header
            picks up the hero image on the Home page but the page bg elsewhere,
            making the brand look inconsistent. */
         background: rgb(240, 238, 230);
@@ -364,7 +376,7 @@
         }
 
         /* The hotspot pulse is functional (signals an interactive control),
-           not decorative — keep it for reduced-motion users, but slow it down.
+           not decorative -- keep it for reduced-motion users, but slow it down.
            Must come after the rule above and use !important to override it. */
         .hotspot__pin {
             animation: hotspotPulse 6s infinite !important;
@@ -462,6 +474,43 @@
 /* compound hover states with transitions on children, etc.)           */
 /* ------------------------------------------------------------------ */
 @layer components {
+    /* --- Skip to main content link (keyboard bypass above fixed header) --- */
+    .skip-link {
+        position: fixed;
+        top: 0.75rem;
+        left: 0.75rem;
+        z-index: 1100;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        background-color: var(--vt-maroon);
+        color: #ffffff;
+        font-family: var(--font-heading);
+        font-size: 0.9rem;
+        font-weight: 700;
+        text-decoration: none;
+    }
+
+    .skip-link:hover {
+        color: #ffffff;
+    }
+
+    .skip-link:focus,
+    .skip-link:focus-visible {
+        width: auto;
+        height: auto;
+        overflow: visible;
+        clip-path: none;
+        padding: 0.625rem 1rem;
+        border-radius: 0.5rem;
+        color: #ffffff;
+        outline: 2px solid var(--color-fontcolor);
+        outline-offset: 2px;
+        box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
+    }
+
     /* --- Hero overlay + entrance animation --- */
     .hero {
         position: relative;
@@ -563,7 +612,8 @@
     }
 
     .hotspot:hover,
-    .hotspot:focus-visible {
+    .hotspot:focus-visible,
+    .hotspot.is-active {
         z-index: 20;
     }
 
@@ -586,7 +636,8 @@
     }
 
     .hotspot:hover .hotspot__pin,
-    .hotspot:focus-visible .hotspot__pin {
+    .hotspot:focus-visible .hotspot__pin,
+    .hotspot.is-active .hotspot__pin {
         transform: scale(1.4);
         animation: none;
     }
@@ -633,7 +684,8 @@
     }
 
     .hotspot:hover .hotspot__tooltip,
-    .hotspot:focus-visible .hotspot__tooltip {
+    .hotspot:focus-visible .hotspot__tooltip,
+    .hotspot.is-active .hotspot__tooltip {
         opacity: 1;
         pointer-events: auto;
         transform: translate(calc(-50% + var(--tooltip-shift-x, 0px)), calc(-20% + var(--tooltip-shift-y, 0px)))
@@ -649,7 +701,8 @@
     }
 
     .hotspot--top:hover .hotspot__tooltip,
-    .hotspot--top:focus-visible .hotspot__tooltip {
+    .hotspot--top:focus-visible .hotspot__tooltip,
+    .hotspot--top.is-active .hotspot__tooltip {
         transform: translate(calc(-50% + var(--tooltip-shift-x, 0px)), calc(20% + var(--tooltip-shift-y, 0px))) scale(1);
     }
 
@@ -682,7 +735,7 @@
         max-height: 85vh;
     }
 
-    /* Larger hotspot tooltips in the expanded vessel modal — only when
+    /* Larger hotspot tooltips in the expanded vessel modal -- only when
        there's enough viewport room. Scales pin, width, and text up so
        the tooltips stay legible against the bigger image. */
     @media (min-width: 600px) {
@@ -1780,11 +1833,13 @@
     }
     .event-modal__delete {
         justify-self: center;
-        color: var(--color-cancelled);
+        color: #a84100;
     }
-    /* Destructive confirmation. Impact Orange is the brand's sanctioned
-       digital-text orange and clears WCAG AA on both theme surfaces, which a
-       pure red would not on the warm dark background. */
+    :where(.dark) .event-modal__delete {
+        color: #ee7a20;
+    }
+    /* Destructive confirmation. Impact Orange is shaded/tinted per theme so
+       every text and border state clears WCAG AA on both backgrounds. */
     .event-modal__confirm {
         display: grid;
         gap: 0.5rem;
@@ -1806,14 +1861,21 @@
         gap: 0.5rem;
     }
     .event-modal__danger {
-        color: var(--color-cancelled);
-        border-color: var(--color-cancelled);
+        color: #a84100;
+        border-color: #a84100;
+    }
+    :where(.dark) .event-modal__danger {
+        color: #ee7a20;
+        border-color: #ee7a20;
     }
     .event-modal__delete-error {
         margin: 0;
         font-size: 0.8125rem;
         line-height: 1.45;
-        color: var(--color-cancelled);
+        color: #a84100;
+    }
+    .dark .event-modal__delete-error {
+        color: #ee7a20;
     }
 
     /* --- Event modal location map --- */
@@ -1957,7 +2019,7 @@
      * Mobile nav dropdown: kept as component CSS because the max-height
      * transition + compound `.nav--open .nav__links` selector + multiple
      * simultaneous transitions are impractical to express as utilities.
-     * Active below 500px — at that point even the smallest practical button
+     * Active below 500px -- at that point even the smallest practical button
      * size no longer fits all 6 links, so we fall back to the hamburger.
      * Between 500px and 1199px the desktop layout is used with progressively
      * smaller button padding/text (see Header.tsx responsive classes).
@@ -2072,7 +2134,7 @@
      *
      * `!important` is required here because the <Gallery> component has
      * inline Tailwind utilities `grid-cols-[...]` and `gap-3` which live
-     * in the `utilities` layer — that layer beats `components` in the
+     * in the `utilities` layer -- that layer beats `components` in the
      * cascade regardless of specificity. !important flips the precedence
      * so this page-scoped mobile override wins.
      */
@@ -2263,7 +2325,7 @@
     }
 
     /* On tall viewports, cap the map height so it doesn't exceed the
-       viewport — keeps the toolbar and telemetry cards visible without
+       viewport -- keeps the toolbar and telemetry cards visible without
        scrolling. */
     @media (min-width: 1025px) and (min-height: 900px) {
         .live-map {
@@ -2296,7 +2358,7 @@
        w-[min(1100px,90%)] / mx-auto / my-10 / p-10 utilities, which live
        in the `utilities` layer (after `components`). Non-important
        component-layer rules lose to those utilities, so we use !important
-       here — per the CSS cascade layers spec, an !important declaration in
+       here -- per the CSS cascade layers spec, an !important declaration in
        an earlier layer (components) beats a non-important one in a later
        layer (utilities). This lets the card fill its grid cell instead of
        being capped at 90% width and padded with 40px. */
@@ -2305,7 +2367,7 @@
         max-width: none !important;
         margin: 0 !important;
         padding: 0.75rem !important;
-        /* The map card should not lift on hover — the translate-y animation
+        /* The map card should not lift on hover -- the translate-y animation
            visually "moves the map" when the cursor enters the card, which is
            jarring for a pannable surface. Neutralize the Card component's
            hover:-translate-y-1 + transition utilities (they live in the
@@ -2329,7 +2391,7 @@
     /* Telemetry card on the right: scrolls independently if the list is
        long, so the map stays in view. On narrow viewports it just sits
        below the map at natural height. Same layer/!important reasoning as
-       .live-map__card — override the Card's width/margin/padding utilities. */
+       .live-map__card -- override the Card's width/margin/padding utilities. */
     .live-map__details-card {
         width: 100% !important;
         max-width: none !important;
@@ -2443,7 +2505,7 @@
         border-color: rgba(255, 255, 255, 0.15);
     }
 
-    /* Hide the little tooltip arrow — the pill looks cleaner without it. */
+    /* Hide the little tooltip arrow -- the pill looks cleaner without it. */
     .live-map__wp-tooltip.leaflet-tooltip::before {
         display: none;
     }
@@ -2455,7 +2517,7 @@
        so the stats within each panel stack vertically instead of cramming
        into 2 narrow columns. The !important is required because BoatDetails
        applies grid-cols-2 utility classes (in the `utilities` layer, which
-       beats non-important `components`-layer rules) — per the cascade-layers
+       beats non-important `components`-layer rules) -- per the cascade-layers
        spec, !important in an earlier layer (components) beats non-important
        in a later layer. */
     @media (min-width: 1025px) {
@@ -2485,8 +2547,8 @@
         font-weight: 700;
         letter-spacing: 0.06em;
         text-transform: uppercase;
-        color: var(--color-fontcolor);
-        opacity: 0.55;
+        color: var(--color-hovercolor);
+        opacity: 0.72;
     }
 
     .boat-details__stat-icon {
@@ -2513,8 +2575,8 @@
         align-items: center;
         gap: 0.4rem;
         font-size: 0.68rem;
-        color: var(--color-fontcolor);
-        opacity: 0.6;
+        color: var(--color-hovercolor);
+        opacity: 0.72;
     }
 
     .boat-details__dot {
@@ -2530,7 +2592,6 @@
         margin-left: auto;
         font-family: var(--font-mono);
         font-size: 0.62rem;
-        opacity: 0.8;
     }
 
     /* ---- Per-boat panel: one card per boat with Current/History tabs ---- */
@@ -2633,8 +2694,8 @@
         margin: 0;
         font-size: 0.62rem;
         line-height: 1.4;
-        color: var(--color-fontcolor);
-        opacity: 0.5;
+        color: var(--color-hovercolor);
+        opacity: 0.72;
     }
 
     /* TrendPlot (SVG line chart) */
@@ -2695,14 +2756,14 @@
     .trend-plot__axis {
         font-family: var(--font-mono);
         font-size: 7px;
-        fill: var(--color-fontcolor);
-        opacity: 0.5;
+        fill: var(--color-hovercolor);
+        opacity: 0.72;
     }
 
     .trend-plot__empty {
         font-size: 8px;
-        fill: var(--color-fontcolor);
-        opacity: 0.4;
+        fill: var(--color-hovercolor);
+        opacity: 0.75;
     }
 
     /* The archive refresh sits BESIDE the other header controls, in the flow
@@ -2937,10 +2998,16 @@
         line-height: 1.4;
     }
     .calendar-add__panel .calendar-add__error {
-        color: var(--color-cancelled);
+        color: #a84100;
+    }
+    .dark .calendar-add__panel .calendar-add__error {
+        color: #ee7a20;
     }
     .calendar-add__panel .calendar-add__notice {
         color: var(--color-accent);
+    }
+    .dark .calendar-add__panel .calendar-add__notice {
+        color: #e26d8f;
     }
     /* The icons are decorative; keep them from shrinking on a wrapped line. */
     .calendar-add__panel .calendar-add__error svg,
@@ -3057,10 +3124,16 @@
         line-height: 1.4;
     }
     .gallery-upload__panel .gallery-upload__error {
-        color: var(--color-cancelled);
+        color: #a84100;
+    }
+    .dark .gallery-upload__panel .gallery-upload__error {
+        color: #ee7a20;
     }
     .gallery-upload__panel .gallery-upload__notice {
         color: var(--color-accent);
+    }
+    .dark .gallery-upload__panel .gallery-upload__notice {
+        color: #e26d8f;
     }
     /* Decorative icons; keep them from shrinking on a wrapped line. */
     .gallery-upload__panel .gallery-upload__error svg,
@@ -3119,7 +3192,10 @@
         color: var(--color-hovercolor);
     }
     .gallery-status--error {
-        color: var(--color-cancelled);
+        color: #a84100;
+    }
+    .dark .gallery-status--error {
+        color: #ee7a20;
     }
     .gallery-status svg {
         flex: 0 0 auto;
@@ -3132,12 +3208,74 @@
     }
 
     /* --- Direct drag-to-reorder on the gallery grid -----------------------
-       Only applied to tiles that can actually be reordered (a signed-in
-       officer's DRIVE photos), so a visitor's grid is untouched. */
+       Applied to every tile for a signed-in officer, so a visitor's grid is
+       untouched. */
+    .gallery-tile {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+    }
+    .gallery-tile__trigger {
+        width: 100%;
+        touch-action: auto;
+    }
     .gallery-tile--draggable {
         cursor: grab;
     }
     .gallery-tile--draggable:active {
+        cursor: grabbing;
+    }
+    .gallery-tile__controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.25rem;
+        padding: 0.2rem 0.35rem;
+        border: 1px solid var(--color-cardborder);
+        border-radius: 0.5rem;
+        background-color: var(--color-card);
+        touch-action: manipulation;
+    }
+    .gallery-tile__move {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 1.75rem;
+        min-height: 1.75rem;
+        padding: 0.2rem;
+        border: 1px solid transparent;
+        border-radius: 0.375rem;
+        background: transparent;
+        color: var(--color-fontcolor);
+        cursor: pointer;
+    }
+    .gallery-tile__move:hover:not([aria-disabled="true"]) {
+        border-color: var(--color-cardborder);
+        background-color: rgb(0 0 0 / 0.06);
+    }
+    .dark .gallery-tile__move:hover:not([aria-disabled="true"]) {
+        background-color: rgb(255 255 255 / 0.1);
+    }
+    .gallery-tile__move:focus-visible {
+        outline: 2px solid var(--color-fontcolor);
+        outline-offset: 1px;
+    }
+    .gallery-tile__move[aria-disabled="true"] {
+        opacity: 0.35;
+        cursor: not-allowed;
+    }
+    .gallery-tile__handle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 1;
+        min-height: 1.75rem;
+        color: var(--color-hovercolor);
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+    }
+    .gallery-tile__handle:active {
         cursor: grabbing;
     }
 
@@ -3277,6 +3415,10 @@
        so both themes work. */
 
     .word-guess {
+        /* Tile size follows the viewport so the board fills a desktop window
+           instead of sitting at a fixed 48px in the middle of it. The floor is
+           the previous fixed size, so phones are unchanged. */
+        --wg-tile: clamp(2.5rem, min(5.5vw, 7.4vh), 5.25rem);
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -3297,10 +3439,10 @@
     .word-guess__tile {
         display: grid;
         place-items: center;
-        width: 3rem;
-        height: 3rem;
+        width: var(--wg-tile);
+        height: var(--wg-tile);
         font-family: var(--font-heading);
-        font-size: 1.5rem;
+        font-size: calc(var(--wg-tile) * 0.5);
         font-weight: 800;
         text-transform: uppercase;
         border: 2px solid var(--color-cardborder);
@@ -3343,7 +3485,9 @@
         flex-direction: column;
         gap: 0.375rem;
         width: 100%;
-        max-width: 26rem;
+        /* Grows with the tiles on a wide window, capped so the rows do not
+           stretch into a very large empty keyboard. */
+        max-width: clamp(26rem, 42vw, 34rem);
     }
 
     .word-guess__keys {
@@ -3355,11 +3499,11 @@
     .word-guess__key {
         display: grid;
         place-items: center;
-        min-width: 2rem;
-        height: 2.25rem;
+        min-width: clamp(1.75rem, 2.8vw, 2.5rem);
+        height: clamp(2.25rem, 3.6vh, 3rem);
         padding: 0 0.375rem;
         font-family: var(--font-heading);
-        font-size: 0.875rem;
+        font-size: clamp(0.875rem, 1.4vw, 1.125rem);
         font-weight: 700;
         text-transform: uppercase;
         color: var(--color-fontcolor);
@@ -3397,6 +3541,15 @@
 
     /* --- Block Drop ------------------------------------------------------- */
 
+    .block-drop {
+        /* The board is 20 rows tall, so its cell size is derived from the
+           viewport height after subtracting the fixed chrome (nav, heading,
+           controls, padding, ~19rem total). The floor is the old fixed size;
+           the cap keeps a cell from becoming comically large on very tall
+           displays. */
+        --bd-cell: clamp(1.375rem, calc((100vh - 21.5rem) / 20), 3rem);
+    }
+
     .block-drop__layout {
         display: flex;
         flex-wrap: wrap;
@@ -3422,38 +3575,41 @@
     }
 
     .block-drop__cell {
-        width: 1.375rem;
-        height: 1.375rem;
+        width: var(--bd-cell);
+        height: var(--bd-cell);
         background-color: var(--color-card);
         border-radius: 2px;
     }
 
+    /* Classic Tetris piece colors, in the piece order from BlockDrop.tsx:
+       I, O, T, L, J, S, Z. These are fixed per piece so players can read the
+       stack at a glance; the theme tokens are deliberately not used here. */
     .block-drop__cell--1 {
-        background-color: var(--vt-teal);
+        background-color: #00f0f0; /* I: cyan */
     }
 
     .block-drop__cell--2 {
-        background-color: var(--vt-burntOrange);
+        background-color: #f0f000; /* O: yellow */
     }
 
     .block-drop__cell--3 {
-        background-color: var(--vt-purple);
+        background-color: #a000f0; /* T: purple */
     }
 
     .block-drop__cell--4 {
-        background-color: var(--vt-impactOrange);
+        background-color: #f0a000; /* L: orange */
     }
 
     .block-drop__cell--5 {
-        background-color: var(--vt-maroon);
+        background-color: #0000f0; /* J: blue */
     }
 
     .block-drop__cell--6 {
-        background-color: var(--vt-turquoise);
+        background-color: #00f000; /* S: green */
     }
 
     .block-drop__cell--7 {
-        background-color: var(--vt-pink);
+        background-color: #f00000; /* Z: red */
     }
 
     .block-drop__overlay {
@@ -3515,8 +3671,8 @@
     }
 
     .block-drop__cell--preview {
-        width: 1rem;
-        height: 1rem;
+        width: calc(var(--bd-cell) * 0.5);
+        height: calc(var(--bd-cell) * 0.5);
     }
 
     .block-drop__controls {
@@ -3529,10 +3685,21 @@
 
     /* --- 2048 ------------------------------------------------------------- */
 
+    .tf2048 {
+        /* Four tiles across; the board is as wide as the tiles, not the section
+           (the grid used to be 1fr columns, which spread 72px tiles across a
+           1000px+ board with huge gaps). */
+        --tf-tile: clamp(3.75rem, min(10vw, 12vh), 8rem);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+    }
+
     .tf2048__header {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
+        justify-content: center;
         gap: 0.75rem;
         margin-bottom: 0.75rem;
     }
@@ -3564,7 +3731,7 @@
     .tf2048__board {
         position: relative;
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(4, var(--tf-tile));
         gap: 0.5rem;
         padding: 0.5rem;
         background-color: var(--color-cardborder);
@@ -3575,10 +3742,10 @@
     .tf2048__tile {
         display: grid;
         place-items: center;
-        width: 4.5rem;
-        height: 4.5rem;
+        width: var(--tf-tile);
+        height: var(--tf-tile);
         font-family: var(--font-heading);
-        font-size: 1.75rem;
+        font-size: calc(var(--tf-tile) * 0.36);
         font-weight: 800;
         border-radius: 0.375rem;
         background-color: var(--color-card);
@@ -3680,25 +3847,16 @@
         margin-top: 1rem;
     }
 
-    @media (max-width: 599px) {
-        .tf2048__tile {
-            width: 3.75rem;
-            height: 3.75rem;
-            font-size: 1.375rem;
-        }
-
-        .word-guess__tile {
-            width: 2.5rem;
-            height: 2.5rem;
-            font-size: 1.25rem;
-        }
-    }
-
     /* --- Minesweeper ------------------------------------------------------ */
 
     .minesweeper {
+        /* Nine cells across; sized so a desktop window gets a substantially
+           larger grid than the old fixed 32px cells. The floor is the old
+           mobile size. */
+        --ms-cell: clamp(1.625rem, min(4.6vw, 6vh), 4rem);
         display: flex;
         flex-direction: column;
+        align-items: center;
         gap: 0.75rem;
     }
 
@@ -3706,6 +3864,7 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
+        justify-content: center;
         gap: 0.75rem;
     }
 
@@ -3735,7 +3894,7 @@
 
     .minesweeper__grid {
         display: grid;
-        grid-template-columns: repeat(9, 1fr);
+        grid-template-columns: repeat(9, var(--ms-cell));
         gap: 2px;
         padding: 0.375rem;
         background-color: var(--color-cardborder);
@@ -3747,10 +3906,10 @@
     .minesweeper__cell {
         display: grid;
         place-items: center;
-        width: 2rem;
-        height: 2rem;
+        width: var(--ms-cell);
+        height: var(--ms-cell);
         font-family: var(--font-heading);
-        font-size: 1rem;
+        font-size: calc(var(--ms-cell) * 0.5);
         font-weight: 800;
         border: 1px solid var(--color-cardborder);
         border-radius: 3px;
@@ -3786,14 +3945,19 @@
         color: #fff;
     }
 
-    /* Number colors for revealed cells: follow the classic 1-blue, 2-green,
-       3-red scheme using accessible VT palette tones. */
+    /* Number colors for revealed cells, following the classic 1-blue, 2-green,
+       3-red scheme with accessible VT palette tones. Values are tuned per
+       theme: the raw secondary hues fail AA on one theme's background (teal
+       is 3.55:1 light, maroon 1.81:1 dark), so each number gets a light and a
+       dark value that both clear 4.5:1 against the revealed-cell background.
+       WARNING: the two sets are a pair -- retuning one without the other
+       reintroduces the failing contrast. */
     .minesweeper__cell--n1 {
-        color: var(--vt-teal);
+        color: #406a73; /* Sustainable Teal shaded for light */
     }
 
     .minesweeper__cell--n2 {
-        color: var(--vt-impactOrange);
+        color: #b54700; /* Impact Orange shaded for light */
     }
 
     .minesweeper__cell--n3 {
@@ -3809,6 +3973,30 @@
     }
 
     .minesweeper__cell--n6 {
+        color: #18756b; /* Vibrant Turquoise shaded for light */
+    }
+
+    .dark .minesweeper__cell--n1 {
+        color: #61919b; /* Sustainable Teal tinted for dark */
+    }
+
+    .dark .minesweeper__cell--n2 {
+        color: var(--vt-burntOrange);
+    }
+
+    .dark .minesweeper__cell--n3 {
+        color: #b6788d; /* Chicago Maroon tinted for dark */
+    }
+
+    .dark .minesweeper__cell--n4 {
+        color: #a27ca3; /* Pylon Purple tinted for dark */
+    }
+
+    .dark .minesweeper__cell--n5 {
+        color: #e1669a; /* Boundless Pink tinted for dark */
+    }
+
+    .dark .minesweeper__cell--n6 {
         color: var(--vt-turquoise);
     }
 
@@ -3826,13 +4014,5 @@
         font-size: 0.875rem;
         color: var(--color-hovercolor);
         text-align: center;
-    }
-
-    @media (max-width: 599px) {
-        .minesweeper__cell {
-            width: 1.625rem;
-            height: 1.625rem;
-            font-size: 0.875rem;
-        }
     }
 }

@@ -2,19 +2,7 @@ import { ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import Card from "../components/Card";
 import Hyperlink, { url } from "../components/Hyperlink";
-
-interface Subteam {
-    id: string;
-    label: string;
-    dot: string;
-}
-
-const SUBTEAMS: Subteam[] = [
-    { id: "software", label: "Software", dot: "software" },
-    { id: "electronics", label: "Electronics", dot: "electronics" },
-    { id: "mechanical", label: "Mechanical", dot: "mechanical" },
-    { id: "business", label: "Business", dot: "business" },
-];
+import { SUBTEAM_META, TEAM_MAILTO, VT_GIVING_URL } from "../lib/team";
 
 export default function Home() {
     return (
@@ -25,7 +13,8 @@ export default function Home() {
                     <p className="hero__subtitle">Autonomous Electric Motorboats and Sailboats</p>
                 </div>
                 <a href="#about" className="hero__scroll" aria-label="Scroll to about section">
-                    <span className="hero__scroll-arrow"></span>
+                    <span className="sr-only">Scroll to about section</span>
+                    <span className="hero__scroll-arrow" aria-hidden="true"></span>
                 </a>
             </section>
 
@@ -61,7 +50,7 @@ export default function Home() {
                         page.
                     </p>
                     <div className="subteam-grid my-6 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
-                        {SUBTEAMS.map((s) => (
+                        {SUBTEAM_META.map((s) => (
                             <Link
                                 key={s.id}
                                 to={`/ourteam#${s.id}`}
@@ -69,6 +58,7 @@ export default function Home() {
                             >
                                 <span
                                     className={`subteam-badge__dot subteam-badge__dot--${s.dot} h-2.5 w-2.5 rounded-full`}
+                                    aria-hidden="true"
                                 ></span>
                                 {s.label}
                             </Link>
@@ -108,16 +98,14 @@ export default function Home() {
                     </p>
                     <div className="cta-actions mt-6 flex flex-wrap justify-center gap-4">
                         <Hyperlink
-                            href={url(
-                                "https://giving.adv.vt.edu/gift?fund=821082&amt=25&frequency=onetime&desc=AutoBoat%20Design%20Team",
-                            )}
+                            href={url(VT_GIVING_URL)}
                             className="btn bg-accent text-white border-transparent hover:bg-accent-2 hover:text-white hover:border-transparent"
                         >
                             Make a Gift / Donate
-                            <ArrowRight size={18} className="btn__icon" />
+                            <ArrowRight size={18} className="btn__icon" aria-hidden="true" />
                         </Hyperlink>
                         <Hyperlink
-                            href={url("mailto:autoboat@vt.edu")}
+                            href={url(TEAM_MAILTO)}
                             className="btn bg-accent text-white border-transparent hover:bg-accent-2 hover:text-white hover:border-transparent"
                         >
                             Email Sponsorship

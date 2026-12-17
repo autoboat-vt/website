@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import Fleet from "../../pages/Fleet";
 
 /**
@@ -112,5 +112,102 @@ describe("Fleet page", () => {
 
         expect(screen.getByText(/Lumpy has since been retired/i)).toBeInTheDocument();
         expect(screen.queryByText(/Lumpy is our current/i)).not.toBeInTheDocument();
+    });
+
+    it("adds decoding=async on lazy vessel images and 60% contrast on expand hint", () => {
+        const { container } = renderFleet();
+
+        for (const id of ["theseus", "lumpy"]) {
+            const img = container.querySelector(`#${id}`)?.parentElement?.querySelector("img");
+            expect(img).toHaveAttribute("decoding", "async");
+        }
+        for (const hint of screen.getAllByText(/Click image to expand/i)) {
+            expect(hint.className).toContain("text-black/60");
+            expect(hint.className).toContain("dark:text-white/60");
+        }
+    });
+
+    describe("hotspots and vessel image modal", () => {
+        afterEach(() => {
+            jest.useRealTimers();
+            document.body.style.overflow = "";
+        });
+
+        it("toggles .is-active on hotspot click, Enter, and Space without opening the modal, and dismisses on Escape or outside click", () => {
+            renderFleet();
+
+            const mastPin = screen.getByRole("button", { name: /Carbon Fiber Mast/i });
+            expect(mastPin).toHaveClass("hotspot--top");
+            expect(mastPin).not.toHaveClass("is-active");
+
+            // Clicking the hotspot reveals its tooltip without expanding the modal.
+            fireEvent.click(mastPin);
+            expect(mastPin).toHaveClass("is-active");
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+            // Clicking outside dismisses the active hotspot.
+            fireEvent.click(document.body);
+            expect(mastPin).not.toHaveClass("is-active");
+
+            // Pressing Enter/Space on a focused hotspot does not bubble to FleetCard's expand handler.
+            mastPin.focus();
+            fireEvent.keyDown(mastPin, { key: "Enter" });
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+            fireEvent.keyDown(mastPin, { key: " " });
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+            // Re-activate via click and dismiss via Escape.
+            fireEvent.click(mastPin);
+            expect(mastPin).toHaveClass("is-active");
+            fireEvent.keyDown(document, { key: "Escape" });
+            expect(mastPin).not.toHaveClass("is-active");
+        });
+
+        it("opens VesselImageModal on card click, traps Tab/Shift+Tab, locks scroll, plays 200ms Escape close, and cleans up timers on unmount", () => {
+            jest.useFakeTimers();
+            const { unmount } = renderFleet();
+
+            const expandLumpy = screen.getByRole("button", { name: "Expand Lumpy image" });
+            expandLumpy.focus();
+            fireEvent.click(expandLumpy);
+
+            const dialog = screen.getByRole("dialog", { name: "Lumpy image" });
+            expect(dialog).toBeInTheDocument();
+            expect(document.body.style.overflow).toBe("hidden");
+
+            const closeBtn = within(dialog).getByRole("button", { name: "Close preview" });
+            expect(document.activeElement).toBe(closeBtn);
+
+            const modalButtons = within(dialog).getAllByRole("button");
+            const lastPin = modalButtons[modalButtons.length - 1];
+            if (!lastPin) throw new Error("expected hotspot buttons in modal");
+
+            fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+            expect(document.activeElement).toBe(lastPin);
+
+            fireEvent.keyDown(document, { key: "Tab" });
+            expect(document.activeElement).toBe(closeBtn);
+
+            // Pressing Escape triggers the 200ms close transition before unmounting.
+            fireEvent.keyDown(document, { key: "Escape" });
+            expect(screen.getByRole("dialog", { name: "Lumpy image" })).toBeInTheDocument();
+
+            act(() => {
+                jest.advanceTimersByTime(200);
+            });
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+            expect(document.body.style.overflow).toBe("");
+            expect(document.activeElement).toBe(expandLumpy);
+
+            // Re-open, trigger Escape, and unmount mid-close to confirm timer cleanup does not throw.
+            fireEvent.click(expandLumpy);
+            fireEvent.keyDown(document, { key: "Escape" });
+            unmount();
+            act(() => {
+                jest.advanceTimersByTime(300);
+            });
+            expect(document.body.style.overflow).toBe("");
+        });
     });
 });

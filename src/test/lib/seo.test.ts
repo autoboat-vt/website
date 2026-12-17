@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
     allRoutePaths,
+    canonicalForPathname,
     canonicalUrl,
     metadataForPath,
     OG_IMAGE_URL,
@@ -237,6 +238,15 @@ describe("seo metadata", () => {
         });
     });
 
+    describe("canonicalForPathname", () => {
+        it("preserves case for param route segments while normalizing static routes and fallback *", () => {
+            expect(canonicalForPathname("/gallery/AbC123")).toBe("https://autoboat.aoe.vt.edu/gallery/AbC123/");
+            expect(canonicalForPathname("/GALLERY/AbC123/")).toBe("https://autoboat.aoe.vt.edu/gallery/AbC123/");
+            expect(canonicalForPathname("/OurTeam")).toBe("https://autoboat.aoe.vt.edu/ourteam/");
+            expect(canonicalForPathname("/unknown-page")).toBe("https://autoboat.aoe.vt.edu/");
+        });
+    });
+
     describe("sitemapRoutes", () => {
         it("excludes the unlisted officers calendar", () => {
             const paths = sitemapRoutes().map((route) => route.path);
@@ -305,6 +315,7 @@ describe("seo metadata", () => {
                 "/calendar",
                 "/live",
                 "/metrics",
+                "/games",
                 "/games/word-guess",
                 "/games/block-drop",
                 "/games/2048",
@@ -364,6 +375,11 @@ describe("seo metadata", () => {
 
         it("uses the home description", () => {
             expect(attr(/<meta\s+name="description"\s+content="([^"]*)"/)).toBe(home.description);
+        });
+
+        it("preconnects to Google Fonts origins", () => {
+            expect(html).toMatch(/<link\s+rel="preconnect"\s+href="https:\/\/fonts\.googleapis\.com">/);
+            expect(html).toMatch(/<link\s+rel="preconnect"\s+href="https:\/\/fonts\.gstatic\.com"\s+crossorigin>/);
         });
     });
 

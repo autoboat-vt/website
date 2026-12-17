@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import BlockDrop, {
     type ActivePiece,
+    actionForKey,
     type Cells,
     COLS,
     clearLines,
@@ -355,10 +356,104 @@ describe("stepGravity", () => {
     });
 });
 
+describe("actionForKey", () => {
+    test("arrow keys map to the same actions as before", () => {
+        expect(actionForKey("ArrowLeft")).toBe("left");
+        expect(actionForKey("ArrowRight")).toBe("right");
+        expect(actionForKey("ArrowUp")).toBe("rotate");
+        expect(actionForKey("ArrowDown")).toBe("softDrop");
+        expect(actionForKey(" ")).toBe("hardDrop");
+    });
+
+    test("WASD maps to the arrow-key actions", () => {
+        expect(actionForKey("a")).toBe("left");
+        expect(actionForKey("d")).toBe("right");
+        expect(actionForKey("w")).toBe("rotate");
+        expect(actionForKey("s")).toBe("softDrop");
+    });
+
+    test("WASD is matched case-insensitively so Caps Lock still moves", () => {
+        expect(actionForKey("A")).toBe("left");
+        expect(actionForKey("D")).toBe("right");
+        expect(actionForKey("W")).toBe("rotate");
+        expect(actionForKey("S")).toBe("softDrop");
+    });
+
+    test("unrelated keys return null", () => {
+        expect(actionForKey("Enter")).toBeNull();
+        expect(actionForKey("q")).toBeNull();
+        expect(actionForKey("ArrowUp")).toBe("rotate");
+        expect(actionForKey("ArrowLeft")).toBe("left");
+        expect(actionForKey("Escape")).toBeNull();
+    });
+});
+
 describe("BlockDrop component", () => {
     test("renders the start overlay and board before play", () => {
         render(<BlockDrop />);
         expect(screen.getByText("Start game")).toBeDefined();
         expect(screen.getByRole("img", { name: "Block Drop board" })).toBeDefined();
+    });
+
+    test("WASD keys drive the piece after the game starts", () => {
+        // The window key listener is the only thing wiring keys to actions, so
+        // a keymap that never reaches move() would pass the pure-key tests and
+        // still leave WASD dead in the browser.
+        render(<BlockDrop />);
+        fireEvent.click(screen.getByText("Start game"));
+        const boardBefore = screen.getByRole("img", { name: "Block Drop board" }).innerHTML;
+        fireEvent.keyDown(window, { key: "a" });
+        expect(screen.getByRole("img", { name: "Block Drop board" }).innerHTML).not.toBe(boardBefore);
+    });
+
+    test("Pause/Resume button is disabled before start and after game over", () => {
+        render(<BlockDrop />);
+        const pauseResume = screen.getByRole("button", { name: "Resume" });
+        expect(pauseResume).toBeDisabled();
+
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+
+        // Hard-drop pieces until the stack reaches the top and triggers game over.
+        for (let i = 0; i < 30; i++) {
+            if (screen.queryByText(/Game over/i)) break;
+            fireEvent.keyDown(window, { key: " " });
+        }
+
+        expect(screen.getByText(/Game over/i)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Pause|Resume/ })).toBeDisabled();
+    });
+
+    test("Space/Enter on focused buttons and keys while paused do not hard-drop or move the piece", () => {
+        render(<BlockDrop />);
+        const board = screen.getByRole("img", { name: "Block Drop board" });
+
+        // Before start: Space does not move anything.
+        const beforeStartHtml = board.innerHTML;
+        fireEvent.keyDown(window, { key: " " });
+        expect(board.innerHTML).toBe(beforeStartHtml);
+
+        fireEvent.click(screen.getByRole("button", { name: "Start game" }));
+        const pauseBtn = screen.getByRole("button", { name: "Pause" });
+        pauseBtn.focus();
+
+        // Space on a focused button must not trigger hardDrop via window listener.
+        const whileRunningHtml = board.innerHTML;
+        fireEvent.keyDown(pauseBtn, { key: " " });
+        expect(board.innerHTML).toBe(whileRunningHtml);
+
+        // Enter on Restart button must not trigger anything on window listener.
+        const restartBtn = screen.getByRole("button", { name: "Restart" });
+        restartBtn.focus();
+        fireEvent.keyDown(restartBtn, { key: "Enter" });
+        expect(board.innerHTML).toBe(whileRunningHtml);
+
+        // Pause the game and verify arrow keys / Space do not change the board.
+        fireEvent.click(pauseBtn);
+        expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
+        const pausedHtml = board.innerHTML;
+        fireEvent.keyDown(window, { key: "ArrowLeft" });
+        fireEvent.keyDown(window, { key: " " });
+        expect(board.innerHTML).toBe(pausedHtml);
     });
 });

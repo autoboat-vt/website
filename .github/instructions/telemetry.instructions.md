@@ -5,19 +5,19 @@ applyTo: "src/lib/telemetry.ts"
 
 # Telemetry client (`src/lib/telemetry.ts`)
 
-Typed REST client for the telemetry server (Flask behind Cloudflare Tunnel; API docs: `github.com/autoboat-vt/telemetry_server`). The server is REST-only — no WebSocket/SSE, so the client polls. The server has no built-in CORS (handled in a companion PR to `telemetry_server`).
+Typed REST client for the telemetry server (Flask behind Cloudflare Tunnel; API docs: `github.com/autoboat-vt/telemetry_server`). The server is REST-only - no WebSocket/SSE, so the client polls. The server has no built-in CORS (handled in a companion PR to `telemetry_server`).
 
 ## Key exports
 
-- `TELEMETRY_URL` — base URL (from `globalThis.__VITE_TELEMETRY_URL__` or default `https://vt-autoboat-telemetry.uk`).
-- `fetchFleetState()` -> `BoatWithPosition[]` — fetches instances, then status + waypoints in parallel per instance via `Promise.allSettled`. Failed per-boat fetches are filtered out, not thrown.
-- `positionFromStatus(status)` -> `{lat, lng} | null` — applies the GPS sentinel (near-zero noise -> null).
-- `fetchWaypoints(instanceId)` -> `Waypoint[] | null` — filters malformed entries.
-- `fetchWithTimeout(url, opts)` — wrapper around `fetch` with an `AbortController`-based timeout (default 8000ms). Every method throws on network/HTTP failure so callers can decide how to surface errors.
+- `TELEMETRY_URL` - base URL (from `globalThis.__VITE_TELEMETRY_URL__` or default `https://vt-autoboat-telemetry.uk`).
+- `fetchFleetState()` -> `BoatWithPosition[]` - fetches instances, then status + waypoints in parallel per instance via `Promise.allSettled`. Failed per-boat fetches are filtered out, not thrown.
+- `positionFromStatus(status)` -> `{lat, lng} | null` - applies the GPS sentinel (near-zero noise -> null).
+- `fetchWaypoints(instanceId)` -> `Waypoint[] | null` - filters malformed entries.
+- `fetchJson(path, opts)` - wrapper around `fetch` with an `AbortController`-based timeout (default 8000ms). Every method throws on network/HTTP failure so callers can decide how to surface errors.
 - Formatters: `headingToCompass`, `formatSpeed`, `formatLastSeen`, `boatModeLabel`.
-- Error class: `TelemetryError` — typed error for downstream handling.
+- Error class: `TelemetryError` - typed error for downstream handling.
 
-`BoatWithPosition` is the canonical type passed to UI components — it joins `InstanceInfo`, `BoatStatus`, `Waypoint[]`, `position`, and `lastUpdated`. Don't fetch raw endpoints from components; go through this module.
+`BoatWithPosition` is the canonical type passed to UI components - it joins `InstanceInfo`, `BoatStatus`, `Waypoint[]`, `position`, and `lastUpdated`. Don't fetch raw endpoints from components; go through this module.
 
 ## API endpoints
 
@@ -45,6 +45,6 @@ Treat `(0, 0)` AND near-zero noise (`Math.abs(lat) < 0.001 && Math.abs(lng) < 0.
 
 ## `useBoatHistory` hook (`src/hooks/useBoatHistory.ts`)
 
-Accumulates per-boat samples each time `lastUpdated` changes (i.e. once per successful poll). Returns a `BoatHistoryMap` (`Map<number, BoatSample[]>`) keyed by `instance_id`. Samples older than `MAX_AGE_MS = 5 * 60 * 1000` are trimmed. The server is REST-only with no history endpoint, so all history is session-scoped and resets on page reload. Uses a ref for `boats` so the effect's dependency array is just `[lastUpdated]` — this fires exactly once per poll, avoiding double-appending in React StrictMode (dev).
+Accumulates per-boat samples each time `lastUpdated` changes (i.e. once per successful poll). Returns a `BoatHistoryMap` (`Map<number, BoatSample[]>`) keyed by `instance_id`. Samples older than `MAX_AGE_MS = 5 * 60 * 1000` are trimmed. The server is REST-only with no history endpoint, so all history is session-scoped and resets on page reload. Uses a ref for `boats` so the effect's dependency array is just `[lastUpdated]` - this fires exactly once per poll, avoiding double-appending in React StrictMode (dev).
 
-`BoatSample` type: `{ t: number; speed?: number; distance?: number }` — `t` is ms epoch; `speed` is m/s; `distance` is meters to next waypoint. Fields are optional because a boat may report one but not the other; plot components filter to the field they care about.
+`BoatSample` type: `{ t: number; speed?: number; distance?: number }` - `t` is ms epoch; `speed` is m/s; `distance` is meters to next waypoint. Fields are optional because a boat may report one but not the other; plot components filter to the field they care about.

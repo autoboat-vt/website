@@ -144,6 +144,14 @@ export default function WordGuess() {
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.ctrlKey || event.metaKey || event.altKey) return;
+            const target = event.target;
+            if (
+                (event.key === "Enter" || event.key === " ") &&
+                target instanceof Element &&
+                target.closest("button, a, input, select, textarea")
+            ) {
+                return;
+            }
             type(event.key);
         };
         window.addEventListener("keydown", onKeyDown);
@@ -178,8 +186,17 @@ export default function WordGuess() {
                                 const classes = ["word-guess__tile"];
                                 if (state) classes.push(`word-guess__tile--${state}`);
                                 else if (isDraftRow && draft[col]) classes.push("word-guess__tile--draft");
+                                const tileLabel = letter
+                                    ? state === "correct"
+                                        ? `${letter}, correct spot`
+                                        : state === "present"
+                                          ? `${letter}, wrong spot`
+                                          : state === "absent"
+                                            ? `${letter}, not in word`
+                                            : `${letter}, entered`
+                                    : "empty";
                                 return (
-                                    <span key={col} className={classes.join(" ")}>
+                                    <span key={col} className={classes.join(" ")} role="img" aria-label={tileLabel}>
                                         {letter ?? ""}
                                     </span>
                                 );

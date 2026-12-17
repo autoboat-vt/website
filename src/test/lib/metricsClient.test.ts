@@ -14,6 +14,7 @@ import {
     errorRate,
     fetchMetrics,
     isMetricsPayload,
+    MetricsError,
     type MetricsPayload,
     totalDbQueries,
     totalRequests,
@@ -50,6 +51,7 @@ function mockFetchJson(body: unknown, init: ResponseInit = { status: 200 }) {
 
 describe("fetchMetrics", () => {
     afterEach(() => {
+        jest.useRealTimers();
         jest.restoreAllMocks();
     });
 
@@ -106,6 +108,36 @@ describe("fetchMetrics", () => {
         controller.abort();
         await expect(pending).rejects.toThrow(/Abort/);
     });
+
+    it("throws a MetricsError when the request times out", async () => {
+        jest.useFakeTimers();
+        global.fetch = jest.fn().mockImplementation((_url, init: RequestInit) => {
+            return new Promise((_resolve, reject) => {
+                init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+            });
+        }) as unknown as typeof fetch;
+
+        const pending = fetchMetrics();
+        const assertion = expect(pending).rejects.toThrow(MetricsError);
+        const messageAssertion = expect(pending).rejects.toThrow(/timed out after 8000ms/);
+
+        jest.advanceTimersByTime(8_000);
+        await assertion;
+        await messageAssertion;
+    });
+
+    it("propagates a pre-aborted caller signal without classifying it as a timeout", async () => {
+        const controller = new AbortController();
+        controller.abort(new DOMException("Aborted", "AbortError"));
+        global.fetch = jest.fn().mockImplementation((_url, init: RequestInit) => {
+            if (init.signal?.aborted) {
+                return Promise.reject(init.signal.reason ?? new DOMException("Aborted", "AbortError"));
+            }
+            return Promise.resolve();
+        }) as unknown as typeof fetch;
+
+        await expect(fetchMetrics(controller.signal)).rejects.toThrow(/Abort/);
+    });
 });
 
 describe("isMetricsPayload", () => {
@@ -146,7 +178,7 @@ describe("errorRate", () => {
     });
 
     it("returns null when there are no requests", () => {
-        // Null renders as "—"; a 0 would look like a real "0% errors".
+        // Null renders as an em dash; a 0 would look like a real "0% errors".
         expect(errorRate(payload({ httpRequests: [] }))).toBeNull();
     });
 

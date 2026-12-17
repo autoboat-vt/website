@@ -43,9 +43,13 @@ cached. Classification is a plain id comparison, so the channel list is not
 needed to decide visibility -- see "Write budget" below for why caching it was
 actively harmful.
 
-The Worker normalizes Discord's `GuildScheduledEvent` shape into a small
-`CalendarEvent` record (`worker/src/events.ts`; the client-side declaration is in
-`src/lib/discord.ts`), which is what the website consumes. The Worker owns:
+`worker/src/routes/*` owns the HTTP handlers (`shared.ts`, `events.ts`, `archive.ts`,
+`manage.ts`, `gallery.ts`, `metrics.ts`), while `worker/src/index.ts` owns the
+route table (`ROUTES`, `resolveRoute`), `fetch`/`scheduled` entry points, and
+test-seam re-exports. The Worker normalizes Discord's `GuildScheduledEvent` shape
+into a small `CalendarEvent` record (`worker/src/events.ts`; the client-side
+declaration is in `src/lib/discord.ts`), which is what the website consumes. The
+Worker owns:
 
 - **Five routes**, in two audience families. Public: `GET /events` (JSON) and
   `GET /calendar.ics` (iCalendar). Officer: `GET /officers/events` and
@@ -436,8 +440,9 @@ The Worker-side half of the Filter control. The picker UI, the scope rule, and t
 `null`-vs-empty-set selection type are in `calendar.instructions.md`; this is the
 query half.
 
-`worker/src/index.ts` exports `parseChannelFilter(url.searchParams)` and
-`filterByChannels(events, ids)`. Both are exported and unit-tested directly.
+`worker/src/routes/events.ts` (re-exported by `worker/src/index.ts`) exports
+`parseChannelFilter(url.searchParams)` and `filterByChannels(events, ids)`. Both
+are exported and unit-tested directly.
 
 - `?channels=<id>,<id>` on **any** event route (JSON and `.ics`, public and
   officer), comma-separated; a repeated parameter is merged too.
@@ -462,8 +467,9 @@ query half.
 `worker/src/events.ts` normalizes Discord's raw payloads into the `CalendarEvent`
 shape both formats consume (`toCalendarEvent` / `normalizeEvents`). It is
 deliberately pure -- no bindings, no `fetch`, no KV -- so the raw-payload -> feed
-path is unit-testable without Cloudflare's ambient types; `index.ts` owns the
-HTTP/KV/caching concerns and imports the types from here.
+path is unit-testable without Cloudflare's ambient types; `worker/src/routes/*`
+and `worker/src/index.ts` own the HTTP/KV/caching concerns and import the types
+from here.
 
 WARNING: Discord's `recurrence_rule` is a **structured object**, NOT a
 pre-serialized RRULE string:
@@ -588,7 +594,9 @@ behind are collapsed; when the note was the only content the description becomes
 WARNING: `EXDATE` reuses the **event's own `DTSTART` time-of-day**, not midnight.
 RFC 5545 clients match `EXDATE` against `DTSTART` by value, so a midnight
 timestamp would fail to exclude an evening meeting. `toExdateValue(isoDate,
-event.start)` is the only correct way to build the value.
+start.toISOString())` (`buildEvent` in `worker/src/ics.ts`) is the only correct
+way to build the value, because `event.start` rolls forward on recurring events
+whereas `start` (`seriesStart ?? event.start`) is the actual `DTSTART`.
 
 WARNING: `toExdateValue` must validate with `Number.isInteger`, not
 `undefined`/truthiness checks. `"not-a-date".split("-").map(Number)` is
@@ -737,7 +745,7 @@ DELETE /manage/events/{id} -> { ok }                      (bearer token)
   because that is the only form `extractLocationFromDescription` accepts.
   Without it a created event would show no venue on the site.
 - **Deleting is allowed from the site too**, through
-  `DELETE /manage/events/{id}` (`worker/src/index.ts` `handleDeleteEvent`). WARNING:
+  `DELETE /manage/events/{id}` (`worker/src/routes/manage.ts` `handleDeleteEvent`). WARNING:
   It reuses the session's `canCreateEvents` claim rather than adding a separate
   `canDeleteEvents` flag -- "may manage the calendar" is one decision, and two
   flags would drift. The DELETE goes through `discordDeleteAsBot`, so as with
@@ -760,6 +768,9 @@ DELETE /manage/events/{id} -> { ok }                      (bearer token)
   structured `reason` (`not-a-member` or `missing-role`) plus `account` and
   `guildName`, and `ManageError.remedy` in `src/lib/eventManage.ts` turns it into a
   sentence naming the refused Discord account and the server it should belong to.
+  `eventManage.ts` also enforces an 8s `AbortController` timeout
+  (`MANAGE_TIMEOUT_MS = 8_000`) via `fetchWithTimeout` and guards 2xx responses
+  against non-JSON bodies via `parseJsonBody`.
   The usual cause is a second, personal Discord account, so `not-a-member` offers
   "sign in with a different account" while `missing-role` does not -- a re-login
   cannot grant a role. Do not collapse the two reasons into one message.
@@ -782,7 +793,8 @@ smallest server-side surface that works for a read-only calendar.
 
 Files: `worker/src/archiveChannel.ts` (pure format + diff),
 `worker/src/archiveDiscord.ts` (channel HTTP), `worker/src/archiveSync.ts`
-(authority rules + reconcile), wired in `worker/src/index.ts`.
+(authority rules + reconcile), wired in `worker/src/routes/archive.ts` and
+`worker/src/routes/events.ts`.
 
 ### Design rationale
 
@@ -832,6 +844,13 @@ right; its flaw was being the sole copy, fixed by demotion rather than deletion.
 - The cron (`*/15 * * * *`) reconciles; a stale or cold read reconciles too (see
   the WARNING below), and `POST /manage/archive/seed` / `POST /manage/archive/reconcile`
   are officer-session gated; `GET /archive/health` is public and read-only.
+  WARNING: **By default `GET /archive/health` makes ZERO Discord API calls**
+  (`readProbe: { ok: false, skipped: true, detail: "Live Discord probe skipped; pass ?probe=1 to run it." }`),
+  protecting the bot against Discord rate limits from unauthenticated polling.
+  Passing `?probe=1` runs `readArchiveChannel` (when `ARCHIVE_CHANNEL_ID` is set)
+  and caches all completed probe results per channel for 60s
+  (`ARCHIVE_PROBE_CACHE_TTL_MS = 60_000`; `clearArchiveProbeCache` is exported
+  for tests).
 - Bot permissions needed on the channel: `READ_MESSAGE_HISTORY` (65536),
   `SEND_MESSAGES` (2048), `MANAGE_MESSAGES` (8192), plus the existing
   `VIEW_CHANNEL` + `VIEW_AUDIT_LOG`. Total role value **77824**.
@@ -985,7 +1004,9 @@ Failure behavior (verified against `loadEvents`, `reconcileEventsArchive`, and
 
 ## Worker env configuration
 
-`worker/wrangler.jsonc` holds public config as `vars`:
+`worker/wrangler.jsonc` enables Worker observability (`observability.enabled: true`,
+`head_sampling_rate: 0.1`, and `observability.traces.enabled: true`) and holds
+public config as `vars`:
 
 - `DISCORD_GUILD_ID` -- public, not a secret.
 - `ALLOWED_ORIGIN` -- comma-separated allowlist of PUBLIC origins. Blank allows
@@ -1018,6 +1039,10 @@ Failure behavior (verified against `loadEvents`, `reconcileEventsArchive`, and
   Defaults to "AutoBoat at Virginia Tech".
 - `DISCORD_CLIENT_ID` / `OAUTH_REDIRECT_URI` -- the officer OAuth app; see
   `worker/README.md` "Creating events from the website".
+- `SITE_ORIGIN` -- optional public site origin validated via `new URL()` for
+  fetching `/404.html` on `/gallery/:photoId` OG responses and proxying curated
+  `site-` photos (falls back to `https://autoboat.aoe.vt.edu` when unset or
+  invalid).
 
 Secrets (never committed) go in via `wrangler secret put`:
 

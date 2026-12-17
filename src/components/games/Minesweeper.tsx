@@ -151,6 +151,7 @@ export default function Minesweeper() {
     const handleCell = useCallback(
         (index: number) => {
             if (finished) return;
+            if (!flagMode && board[index]?.flagged) return;
             if (flagMode) {
                 setBoard((prev) => {
                     const cell = prev[index];

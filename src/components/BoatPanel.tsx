@@ -16,8 +16,8 @@ type Tab = "current" | "history";
 /**
  * A single boat's telemetry box with two tabs:
  *
- * - **Current** — live stat grid (speed, heading, waypoint, battery, …).
- * - **History** — 5-minute line plots for speed and distance to next WP.
+ * - **Current** - live stat grid (speed, heading, waypoint, battery, ...).
+ * - **History** - 5-minute line plots for speed and distance to next WP.
  *
  * One `BoatPanel` is rendered per reporting boat, so each boat gets its
  * own card with independently switchable Current/History views.

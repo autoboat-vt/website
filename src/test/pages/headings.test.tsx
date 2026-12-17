@@ -6,6 +6,7 @@ import BlockDrop from "../../pages/BlockDrop";
 import Calendar from "../../pages/Calendar";
 import Fleet from "../../pages/Fleet";
 import Gallery from "../../pages/Gallery";
+import Games from "../../pages/Games";
 import Home from "../../pages/Home";
 import LiveMap from "../../pages/LiveMap";
 import Metrics from "../../pages/Metrics";
@@ -64,6 +65,7 @@ describe("one h1 per page", () => {
         ["BlockDrop", <BlockDrop />],
         ["TwentyFortyEight", <TwentyFortyEight />],
         ["Minesweeper", <Minesweeper />],
+        ["Games", <Games />],
     ];
 
     it.each(PAGES)("%s renders exactly one h1", (_name, element) => {
@@ -123,6 +125,7 @@ describe("heading sources stay in sync with page titles", () => {
         ["BlockDrop.tsx", "Block Drop"],
         ["TwentyFortyEight.tsx", "2048"],
         ["Minesweeper.tsx", "Minesweeper"],
+        ["Games.tsx", "Games"],
     ];
 
     it.each(EXPECTED)("%s contains its h1 text", (file, text) => {

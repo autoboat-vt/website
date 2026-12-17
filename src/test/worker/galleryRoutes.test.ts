@@ -20,6 +20,8 @@ import { clearTokenCache } from "../../../worker/src/googleAuth";
 import worker from "../../../worker/src/index";
 import { RETURN_PATH_ALLOWLIST } from "../../../worker/src/oauth";
 import { createSession, signPayload } from "../../../worker/src/session";
+import { ALL_GALLERY_IMAGES } from "../../lib/galleryImages";
+import { curatedPhotoId } from "../../lib/galleryPhoto";
 
 const realFetch = global.fetch;
 afterEach(() => {
@@ -236,6 +238,342 @@ describe("GET /gallery/image/:id", () => {
         const res = await call("/gallery/image/filed-1", "OPTIONS");
         expect(res.res.status).toBe(204);
         expect(res.res.headers.get("Access-Control-Allow-Methods") ?? "").not.toContain("POST");
+    });
+
+    it("prefers R2 over curated proxy when the object exists in GALLERY_BUCKET", async () => {
+        const curated = ALL_GALLERY_IMAGES[0];
+        if (!curated) throw new Error("expected at least one curated image");
+        const id = curatedPhotoId(curated.src);
+        const bucket = makeBucket({ [`gallery/${id}`]: { body: "r2-bytes", contentType: "image/webp" } });
+
+        let fetchCalled = false;
+        global.fetch = (async () => {
+            fetchCalled = true;
+            return new Response("upstream", { status: 200 });
+        }) as unknown as typeof fetch;
+
+        const { res } = await call(`/gallery/image/${id}`, "GET", { env: { GALLERY_BUCKET: bucket } });
+        expect(res.status).toBe(200);
+        expect(await res.text()).toBe("r2-bytes");
+        expect(fetchCalled).toBe(false);
+    });
+
+    it("proxies curated site- images from canonical origin when absent from R2", async () => {
+        const curated = ALL_GALLERY_IMAGES[0];
+        if (!curated) throw new Error("expected at least one curated image");
+        const id = curatedPhotoId(curated.src);
+        const requestedUrls: string[] = [];
+
+        global.fetch = (async (input: RequestInfo | URL) => {
+            requestedUrls.push(String(input));
+            return new Response("webp-bytes", {
+                status: 200,
+                headers: { "Content-Type": "image/webp" },
+            });
+        }) as unknown as typeof fetch;
+
+        const { res } = await call(`/gallery/image/${id}`, "GET", {
+            env: { SITE_ORIGIN: "https://preview.example.com/" },
+        });
+        expect(res.status).toBe(200);
+        expect(requestedUrls).toEqual([`https://preview.example.com${curated.src}`]);
+        expect(res.headers.get("Content-Type")).toBe("image/webp");
+        expect(res.headers.get("Cache-Control")).toBe("public, max-age=86400");
+        expect(res.headers.get("Vary")).toBe("Origin");
+        expect(await res.text()).toBe("webp-bytes");
+    });
+
+    it("proxies curated site- images even when GALLERY_BUCKET is unset", async () => {
+        const curated = ALL_GALLERY_IMAGES[0];
+        if (!curated) throw new Error("expected at least one curated image");
+        const id = curatedPhotoId(curated.src);
+
+        global.fetch = (async () =>
+            new Response("webp-bytes", {
+                status: 200,
+                headers: { "Content-Type": "image/webp" },
+            })) as unknown as typeof fetch;
+
+        const { res } = await call(`/gallery/image/${id}`, "GET", {
+            env: { GALLERY_BUCKET: undefined },
+        });
+        expect(res.status).toBe(200);
+    });
+
+    it("returns 502 with CORS headers when curated upstream fails or errors", async () => {
+        const curated = ALL_GALLERY_IMAGES[0];
+        if (!curated) throw new Error("expected at least one curated image");
+        const id = curatedPhotoId(curated.src);
+
+        global.fetch = (async () => new Response("nope", { status: 500 })) as unknown as typeof fetch;
+        const failed = await call(`/gallery/image/${id}`, "GET");
+        expect(failed.res.status).toBe(502);
+        expect(failed.res.headers.get("Cache-Control")).toBe("no-store");
+        expect(failed.res.headers.get("Access-Control-Allow-Origin")).toBe(PROD_ORIGIN);
+
+        global.fetch = (async () => {
+            throw new Error("network timeout");
+        }) as unknown as typeof fetch;
+        const thrown = await call(`/gallery/image/${id}`, "GET");
+        expect(thrown.res.status).toBe(502);
+        expect(thrown.res.headers.get("Access-Control-Allow-Origin")).toBe(PROD_ORIGIN);
+    });
+
+    it("404s an unknown site- id without making any outbound fetch", async () => {
+        let fetchCalled = false;
+        global.fetch = (async () => {
+            fetchCalled = true;
+            return new Response("nope", { status: 404 });
+        }) as unknown as typeof fetch;
+
+        const { res } = await call("/gallery/image/site-unknown-missing", "GET");
+        expect(res.status).toBe(404);
+        expect(fetchCalled).toBe(false);
+    });
+
+    it("returns 503 when GALLERY_BUCKET is unset and id is not a curated site- photo", async () => {
+        const { res } = await call("/gallery/image/drive-1234", "GET", {
+            env: { GALLERY_BUCKET: undefined },
+        });
+        expect(res.status).toBe(503);
+    });
+});
+
+describe("GET /gallery/:photoId", () => {
+    it("serves 200 OG HTML for a published Drive photo", async () => {
+        const manifest = {
+            syncedAt: Date.now(),
+            entries: [
+                {
+                    id: "drive-photo-1",
+                    name: "lake_test_2026.webp",
+                    key: "gallery/drive-photo-1",
+                    mirroredAt: 1,
+                },
+            ],
+            pending: [],
+            warning: null,
+        };
+        const { res } = await call("/gallery/drive-photo-1", "GET", {
+            env: { EVENTS_KV: makeKv({ "gallery:manifest:v1": manifest }) },
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+        expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+        expect(res.headers.get("Vary")).toBe("Origin");
+        const html = await res.text();
+        expect(html).toContain("<title>lake test 2026 | AutoBoat</title>");
+        expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
+        expect(html).toContain('<link rel="canonical" href="https://autoboat.aoe.vt.edu/gallery/drive-photo-1/">');
+        expect(html).toContain(
+            '<meta property="og:image" content="https://worker.example/gallery/image/drive-photo-1">',
+        );
+        expect(html).toContain('<meta property="og:image:alt" content="lake test 2026">');
+    });
+
+    it("does not expose hidden or unmirrored Drive photos (returns 404)", async () => {
+        const manifest = {
+            syncedAt: Date.now(),
+            entries: [
+                { id: "hidden-1", name: "secret.webp", key: "gallery/hidden-1", mirroredAt: 1, hidden: true },
+                { id: "pending-1", name: "pending.webp", key: "gallery/pending-1", mirroredAt: null },
+            ],
+            pending: ["pending-1"],
+            warning: null,
+        };
+        const kv = makeKv({ "gallery:manifest:v1": manifest });
+
+        const hiddenRes = await call("/gallery/hidden-1", "GET", { env: { EVENTS_KV: kv } });
+        expect(hiddenRes.res.status).toBe(404);
+        expect(hiddenRes.res.headers.get("Cache-Control")).toBe("no-store");
+
+        const pendingRes = await call("/gallery/pending-1", "GET", { env: { EVENTS_KV: kv } });
+        expect(pendingRes.res.status).toBe(404);
+    });
+
+    it("serves 200 OG HTML for curated photos (both captioned and uncaptioned)", async () => {
+        const captioned = ALL_GALLERY_IMAGES.find((img) => Boolean(img.caption));
+        const uncaptioned = ALL_GALLERY_IMAGES.find((img) => !img.caption);
+        if (!captioned || !uncaptioned) throw new Error("expected captioned and uncaptioned curated images");
+
+        const res1 = await call(`/gallery/${curatedPhotoId(captioned.src)}`, "GET");
+        expect(res1.res.status).toBe(200);
+        const html1 = await res1.res.text();
+        expect(html1).toContain(`<title>${captioned.alt} | AutoBoat</title>`);
+        expect(html1).toContain(`<meta property="og:description" content="${captioned.caption}">`);
+        expect(html1).toContain(`<meta property="og:image" content="https://autoboat.aoe.vt.edu${captioned.src}">`);
+
+        const res2 = await call(`/gallery/${curatedPhotoId(uncaptioned.src)}`, "GET");
+        expect(res2.res.status).toBe(200);
+        const html2 = await res2.res.text();
+        expect(html2).toContain(`<title>${uncaptioned.alt} | AutoBoat</title>`);
+        expect(html2).toContain("A photo from the AutoBoat at Virginia Tech gallery");
+    });
+
+    it("upserts multi-line OG tags into SITE_ORIGIN /404.html with X-Autoboat-Worker: 1", async () => {
+        const curated = ALL_GALLERY_IMAGES[0];
+        if (!curated) throw new Error("expected curated image");
+        const id = curatedPhotoId(curated.src);
+
+        const seenHeaders: HeadersInit[] = [];
+        const fetchedUrls: string[] = [];
+        global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            fetchedUrls.push(String(input));
+            if (init?.headers) seenHeaders.push(init.headers);
+            return new Response(
+                [
+                    "<!doctype html>",
+                    "<html><head>",
+                    "<title>Old Title</title>",
+                    '<meta\n  name="description"\n  content="Old description"\n>',
+                    '<meta name="robots" content="index, follow">',
+                    '<link rel="canonical" href="https://autoboat.aoe.vt.edu/">',
+                    '<meta property="og:title" content="Old OG">',
+                    '<meta\n  property="og:description"\n  content="Old OG Desc"\n>',
+                    '<meta property="og:image" content="https://autoboat.aoe.vt.edu/images/hero.webp">',
+                    "</head><body><div id='root'></div></body></html>",
+                ].join("\n"),
+                { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } },
+            );
+        }) as unknown as typeof fetch;
+
+        const { res } = await call(`/gallery/${id}`, "GET", {
+            env: { SITE_ORIGIN: "https://site.example.edu/" },
+        });
+        expect(res.status).toBe(200);
+        expect(fetchedUrls).toEqual(["https://site.example.edu/404.html"]);
+        expect((seenHeaders[0] as Record<string, string>)["X-Autoboat-Worker"]).toBe("1");
+
+        const html = await res.text();
+        expect(html).toContain("<div id='root'></div>");
+        expect(html).not.toContain("Old Title");
+        expect(html).not.toContain("Old description");
+        expect(html).toContain(`<title>${curated.alt} | AutoBoat</title>`);
+        expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
+        expect(html).toContain(`<link rel="canonical" href="https://site.example.edu/gallery/${id}/">`);
+        expect(html).toContain(`<meta property="og:image" content="https://site.example.edu${curated.src}">`);
+    });
+
+    it("falls back to standalone HTML5 on /404.html non-HTML, error, loop guard, or invalid SITE_ORIGIN", async () => {
+        const curated = ALL_GALLERY_IMAGES[0];
+        if (!curated) throw new Error("expected curated image");
+        const id = curatedPhotoId(curated.src);
+
+        // 1. Incoming loop guard: X-Autoboat-Worker: 1 skips fetch
+        let fetchCount = 0;
+        global.fetch = (async () => {
+            fetchCount++;
+            return new Response("<html></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+        }) as unknown as typeof fetch;
+
+        const looped = await call(`/gallery/${id}`, "GET", {
+            env: { SITE_ORIGIN: "https://site.example.edu" },
+            headers: { "X-Autoboat-Worker": "1" },
+        });
+        expect(looped.res.status).toBe(200);
+        expect(fetchCount).toBe(0);
+        expect(await looped.res.text()).toContain("<!doctype html>");
+
+        // 2. Invalid SITE_ORIGIN values are ignored without fetching
+        for (const badOrigin of [
+            "https://site.example.edu/subpath",
+            "https://site.example.edu/?a=1",
+            "https://site.example.edu/#frag",
+            "https://user:pass@site.example.edu",
+            "ftp://site.example.edu",
+            "not a url",
+        ]) {
+            const invalid = await call(`/gallery/${id}`, "GET", {
+                env: { SITE_ORIGIN: badOrigin },
+            });
+            expect(invalid.res.status).toBe(200);
+            expect(fetchCount).toBe(0);
+            expect(await invalid.res.text()).toContain(
+                `<link rel="canonical" href="https://autoboat.aoe.vt.edu/gallery/${id}/">`,
+            );
+        }
+
+        // 3. Non-HTML Content-Type falls back cleanly
+        global.fetch = (async () =>
+            new Response('{"error":"not html"}', {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+            })) as unknown as typeof fetch;
+        const nonHtml = await call(`/gallery/${id}`, "GET", {
+            env: { SITE_ORIGIN: "https://site.example.edu" },
+        });
+        expect(nonHtml.res.status).toBe(200);
+        const nonHtmlBody = await nonHtml.res.text();
+        expect(nonHtmlBody).toContain("<!doctype html>");
+        expect(nonHtmlBody).not.toContain('{"error":"not html"}');
+
+        // 4. Non-OK /404.html falls back cleanly
+        global.fetch = (async () =>
+            new Response("<h1>500</h1>", {
+                status: 500,
+                headers: { "Content-Type": "text/html" },
+            })) as unknown as typeof fetch;
+        const nonOk = await call(`/gallery/${id}`, "GET", {
+            env: { SITE_ORIGIN: "https://site.example.edu" },
+        });
+        expect(nonOk.res.status).toBe(200);
+        expect(await nonOk.res.text()).toContain("<!doctype html>");
+    });
+
+    it("escapes HTML special characters and $ tokens in metadata", async () => {
+        const manifest = {
+            syncedAt: Date.now(),
+            entries: [
+                {
+                    id: "xss-1",
+                    name: "Test <script>\"&$1'</script>.webp",
+                    key: "gallery/xss-1",
+                    mirroredAt: 1,
+                },
+            ],
+            pending: [],
+            warning: null,
+        };
+        global.fetch = (async () =>
+            new Response("<!doctype html><html><head><title>x</title></head><body></body></html>", {
+                status: 200,
+                headers: { "Content-Type": "text/html" },
+            })) as unknown as typeof fetch;
+
+        const { res } = await call("/gallery/xss-1", "GET", {
+            env: {
+                EVENTS_KV: makeKv({ "gallery:manifest:v1": manifest }),
+                SITE_ORIGIN: "https://site.example.edu",
+            },
+        });
+        expect(res.status).toBe(200);
+        const html = await res.text();
+        expect(html).not.toContain("<script>");
+        expect(html).toContain("&lt;script&gt;&quot;&amp;$1&#39;&lt;/script&gt;");
+    });
+
+    it("returns 404 HTML with gallery fallback metadata for unknown photo ids", async () => {
+        const { res } = await call("/gallery/unknown-photo-id", "GET");
+        expect(res.status).toBe(404);
+        expect(res.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        const html = await res.text();
+        expect(html).toContain("<title>Gallery | AutoBoat</title>");
+        expect(html).toContain('<link rel="canonical" href="https://autoboat.aoe.vt.edu/gallery/">');
+        expect(html).toContain('<meta property="og:image" content="https://autoboat.aoe.vt.edu/images/hero.webp">');
+    });
+
+    it("rejects /gallery/image and multi-segment /gallery/a/b as 404 JSON and keeps OPTIONS read-only", async () => {
+        const bareImage = await call("/gallery/image", "GET");
+        expect(bareImage.res.status).toBe(404);
+        expect(bareImage.res.headers.get("Content-Type")).toContain("application/json");
+
+        const multiSegment = await call("/gallery/a/b", "GET");
+        expect(multiSegment.res.status).toBe(404);
+
+        const optionsRes = await call("/gallery/unknown-photo-id", "OPTIONS");
+        expect(optionsRes.res.status).toBe(204);
+        expect(optionsRes.res.headers.get("Access-Control-Allow-Methods") ?? "").not.toContain("POST");
     });
 });
 

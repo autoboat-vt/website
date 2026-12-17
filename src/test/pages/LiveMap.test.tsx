@@ -160,7 +160,7 @@ describe("LiveMap page", () => {
 
         // Only ONE marker is rendered at a time. Both boats report in the same
         // poll (equal lastUpdated), so the auto-pick tiebreaker picks the
-        // lowest instance_id — theseus (id 1).
+        // lowest instance_id -- theseus (id 1).
         const markers = screen.getAllByTestId("boat-marker");
         expect(markers).toHaveLength(1);
         expect(markers[0]).toHaveAttribute("data-boat-id", "1");
@@ -221,7 +221,7 @@ describe("LiveMap page", () => {
         if (detailsSection) {
             const withinDetails = within(detailsSection as HTMLElement);
             // Only the auto-picked boat (theseus, lowest id on the tie)
-            // appears in the telemetry panel — not persephone.
+            // appears in the telemetry panel -- not persephone.
             expect(withinDetails.getByText("theseus")).toBeInTheDocument();
             expect(withinDetails.queryByText("persephone")).not.toBeInTheDocument();
             // Speed (from statusTheseus.speed = 2.5 m/s) appears.
@@ -376,5 +376,103 @@ describe("LiveMap page", () => {
             await flushMicrotasks();
         });
         expect(fn.mock.calls).toHaveLength(10);
+    });
+
+    it("disables Recenter when no boat is selected and enables it when a boat has a position", async () => {
+        // Loading state: !selectedBoat -> disabled.
+        global.fetch = jest.fn(() => new Promise<MockResponse>(() => {})) as unknown as typeof fetch;
+        const { unmount } = renderLiveMap();
+        expect(screen.getByRole("button", { name: /Recenter/i })).toBeDisabled();
+        unmount();
+
+        // Boats registered without GPS: !selectedBoat -> disabled.
+        mockFetchSequence([{ body: [{ instance_id: 7, instance_identifier: "ghost" }] }, { body: {} }, { body: [] }]);
+        const noFixView = renderLiveMap();
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        expect(screen.getByRole("button", { name: /Recenter/i })).toBeDisabled();
+        noFixView.unmount();
+
+        // Boat with position: selectedBoat present -> enabled.
+        mockFetchSequence([{ body: [instances[0]] }, { body: statusTheseus }, { body: [] }]);
+        renderLiveMap();
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        expect(screen.getByRole("button", { name: /Recenter/i })).toBeEnabled();
+    });
+
+    it("includes rel=noopener noreferrer on tile attribution links and marks decorative icons aria-hidden", async () => {
+        mockFetchSequence([{ body: [instances[0]] }, { body: statusTheseus }, { body: [] }]);
+        const { container } = renderLiveMap();
+
+        await act(async () => {
+            await flushMicrotasks();
+        });
+
+        const tileLayer = screen.getByTestId("tile-layer");
+        const attribution = tileLayer.getAttribute("data-attribution") ?? "";
+        const doc = new DOMParser().parseFromString(attribution, "text/html");
+        const links = Array.from(doc.querySelectorAll("a"));
+        expect(links.length).toBeGreaterThan(0);
+        for (const link of links) {
+            expect(link.getAttribute("target")).toBe("_blank");
+            expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+        }
+
+        const telemetryLink = screen.getByRole("link", { name: /telemetry server \(opens in a new tab\)/i });
+        expect(telemetryLink).toHaveAttribute("target", "_blank");
+        expect(telemetryLink).toHaveAttribute("rel", "noopener noreferrer");
+        expect(within(telemetryLink).getByText("(opens in a new tab)")).toHaveClass("sr-only");
+
+        // Toolbar status dot and BoatDetails MapPin icon are decorative.
+        expect(container.querySelector(".live-map__dot")).toHaveAttribute("aria-hidden", "true");
+        expect(container.querySelector(".boat-details__coords svg")).toHaveAttribute("aria-hidden", "true");
+        expect(screen.getByRole("button", { name: /Recenter/i }).querySelector("svg")).toHaveAttribute(
+            "aria-hidden",
+            "true",
+        );
+        expect(screen.getByRole("button", { name: /Refresh now/i }).querySelector("svg")).toHaveAttribute(
+            "aria-hidden",
+            "true",
+        );
+    });
+
+    it("renders WCAG-AA contrast classes on the stale banner and error card icon", async () => {
+        // First poll succeeds, second poll fails -> stale banner renders.
+        const fn = jest
+            .fn()
+            .mockResolvedValueOnce(jsonResponse([instances[0]]))
+            .mockResolvedValueOnce(jsonResponse(statusTheseus))
+            .mockResolvedValueOnce(jsonResponse([]))
+            .mockRejectedValueOnce(new Error("boom"));
+        global.fetch = fn as unknown as typeof fetch;
+
+        const { container, unmount } = renderLiveMap();
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            jest.advanceTimersByTime(3000);
+            await flushMicrotasks();
+        });
+
+        const banner = container.querySelector(".live-map__stale-banner");
+        expect(banner).not.toBeNull();
+        expect(banner?.className).toContain("text-[#861f41]");
+        expect(banner?.className).toContain("dark:text-[#f0a3b8]");
+        expect(banner?.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+        unmount();
+
+        // Initial error -> error card renders with AA icon class and aria-hidden.
+        global.fetch = jest.fn(() => Promise.reject(new Error("boom"))) as unknown as typeof fetch;
+        const errView = renderLiveMap();
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        const errIcon = errView.container.querySelector(".live-map__error-card svg");
+        expect(errIcon).toHaveAttribute("aria-hidden", "true");
+        expect(errIcon?.getAttribute("class")).toContain("dark:text-[#e26d8f]");
     });
 });

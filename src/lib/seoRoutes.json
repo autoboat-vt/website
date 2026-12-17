@@ -85,6 +85,14 @@
             "indexable": true
         },
         {
+            "path": "/games",
+            "title": "Games | AutoBoat",
+            "description": "Play AutoBoat's browser games: Word Guess, Block Drop, 2048, and Minesweeper. Four small puzzle and arcade games, no install needed.",
+            "changefreq": "monthly",
+            "priority": "0.4",
+            "indexable": true
+        },
+        {
             "path": "/games/word-guess",
             "title": "Word Guess | AutoBoat",
             "description": "Play Word Guess, an AutoBoat word puzzle: guess the hidden five-letter word in six tries with color clues after each guess.",

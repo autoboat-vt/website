@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type TouchEvent, useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * 2048, the sliding-tile number puzzle.
@@ -165,15 +165,22 @@ export default function TwentyFortyEight() {
     const [board, setBoard] = useState<number[]>(freshBoard);
     const [score, setScore] = useState(0);
     const [best, setBest] = useState(() => {
-        const stored = window.localStorage.getItem(BEST_SCORE_KEY);
-        const parsed = stored === null ? 0 : Number.parseInt(stored, 10);
-        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        try {
+            const stored = window.localStorage.getItem(BEST_SCORE_KEY);
+            const parsed = stored === null ? 0 : Number.parseInt(stored, 10);
+            return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        } catch {
+            return 0;
+        }
     });
     const [won, setWon] = useState(false);
     const [keptPlaying, setKeptPlaying] = useState(false);
     const [message, setMessage] = useState("");
+    const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
     const stuck = !hasMoves(board);
+    // The end-state overlay covers stuck boards and the win prompt.
+    const showOverlay = stuck || (won && !keptPlaying);
 
     const restart = useCallback(() => {
         setBoard(freshBoard());
@@ -185,6 +192,7 @@ export default function TwentyFortyEight() {
 
     const move = useCallback(
         (direction: Direction) => {
+            if (showOverlay) return;
             const { board: next, moved, gained } = moveBoard(board, direction);
             if (!moved) return;
             const spawned = spawnTile(next).board;
@@ -195,14 +203,18 @@ export default function TwentyFortyEight() {
                 setMessage("2048! You can keep playing or start over.");
             }
         },
-        [board, won],
+        [board, won, showOverlay],
     );
 
     // Persist the best score whenever it rises.
     useEffect(() => {
         if (score > best) {
             setBest(score);
-            window.localStorage.setItem(BEST_SCORE_KEY, String(score));
+            try {
+                window.localStorage.setItem(BEST_SCORE_KEY, String(score));
+            } catch {
+                // Ignore storage errors (private mode, blocked storage, quota exceeded).
+            }
         }
     }, [score, best]);
 
@@ -219,18 +231,45 @@ export default function TwentyFortyEight() {
             s: "down",
         };
         const onKeyDown = (event: KeyboardEvent) => {
+            if (showOverlay) return;
             if (event.ctrlKey || event.metaKey || event.altKey) return;
-            const direction = map[event.key];
+            const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+            const direction = map[key];
             if (!direction) return;
             event.preventDefault();
             move(direction);
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [move]);
+    }, [move, showOverlay]);
 
-    // The end-state overlay covers stuck boards and the win prompt.
-    const showOverlay = stuck || (won && !keptPlaying);
+    const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
+        if (event.touches.length !== 1) {
+            touchStartRef.current = null;
+            return;
+        }
+        const touch = event.touches[0];
+        if (!touch) return;
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    };
+
+    const handleTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        if (!start || showOverlay || event.touches.length > 0 || event.changedTouches.length !== 1) return;
+        const touch = event.changedTouches[0];
+        if (!touch) return;
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (Math.max(absX, absY) < 30) return;
+        if (absX >= absY) {
+            move(dx > 0 ? "right" : "left");
+        } else {
+            move(dy > 0 ? "down" : "up");
+        }
+    };
 
     return (
         <div className="tf2048">
@@ -251,7 +290,14 @@ export default function TwentyFortyEight() {
                     New game
                 </button>
             </div>
-            <div className="tf2048__board">
+            <div
+                className="tf2048__board touch-none"
+                onTouchStart={handleTouchStart}
+                onTouchEnd={handleTouchEnd}
+                onTouchCancel={() => {
+                    touchStartRef.current = null;
+                }}
+            >
                 {board.map((value, i) => (
                     <span key={i} className={`tf2048__tile${value ? ` tf2048__tile--${value}` : ""}`}>
                         {value || ""}

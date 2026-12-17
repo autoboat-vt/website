@@ -1,5 +1,5 @@
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
-import { useCallback, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ChannelSelection, EventChannelGroup } from "../lib/eventChannels";
 import { isAllSelected, toggleChannel } from "../lib/eventChannels";
 import { announceDropdownOpen, useCloseOnOtherDropdownOpen } from "./calendarDropdown";
@@ -54,6 +54,8 @@ export interface CalendarFilterProps {
 export default function CalendarFilter({ groups, selected, onChange }: CalendarFilterProps) {
     const [open, setOpen] = useState(false);
     const panelId = useId();
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
     const close = useCallback(() => setOpen(false), []);
     useCloseOnOtherDropdownOpen("calendar-filter", close);
 
@@ -72,12 +74,36 @@ export default function CalendarFilter({ groups, selected, onChange }: CalendarF
     const hasGroups = groups.length > 0;
     const panelVisible = open && hasGroups;
 
+    useEffect(() => {
+        if (!panelVisible) return;
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            close();
+            toggleBtnRef.current?.focus();
+        };
+
+        const onPointerDown = (event: PointerEvent) => {
+            const target = event.target;
+            if (target instanceof Node && rootRef.current?.contains(target)) return;
+            close();
+        };
+
+        document.addEventListener("keydown", onKeyDown);
+        document.addEventListener("pointerdown", onPointerDown);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("pointerdown", onPointerDown);
+        };
+    }, [panelVisible, close]);
+
     /** Effective checked state: "all" means every group is on. */
     const isChecked = (id: string) => allSelected || (selected?.has(id) ?? false);
 
     return (
-        <div className={`calendar-filter${panelVisible ? " calendar-filter--open" : ""}`}>
+        <div ref={rootRef} className={`calendar-filter${panelVisible ? " calendar-filter--open" : ""}`}>
             <button
+                ref={toggleBtnRef}
                 type="button"
                 className="btn btn--sm calendar-filter__toggle"
                 aria-expanded={panelVisible}

@@ -30,7 +30,7 @@ const WINDOW_MS = 5 * 60 * 1000;
 
 /**
  * A lightweight SVG line chart for a single telemetry field. No external
- * charting dependency — just a polyline, area fill, and minimal axis
+ * charting dependency - just a polyline, area fill, and minimal axis
  * labels. Responsive via viewBox + width=100%.
  *
  * Handles empty data, single samples, and flat lines (min === max) by

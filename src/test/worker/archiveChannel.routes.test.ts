@@ -15,7 +15,7 @@
  */
 
 import { ARCHIVE_MARKER, ARCHIVE_SEEDED_KEY } from "../../../worker/src/archiveChannel";
-import worker from "../../../worker/src/index";
+import worker, { clearArchiveProbeCache } from "../../../worker/src/index";
 import { createSession } from "../../../worker/src/session";
 
 const GUILD = "1017960606403416085";
@@ -211,6 +211,8 @@ function channelWrites(calls: { method: string; url: string }[]) {
 const realFetch = global.fetch;
 afterEach(() => {
     global.fetch = realFetch;
+    jest.useRealTimers();
+    clearArchiveProbeCache();
 });
 
 describe("authority gating", () => {
@@ -376,6 +378,87 @@ describe("GET /archive/health", () => {
         const { res } = await call("/archive/health", { kv });
         const body = (await res.json()) as { authoritative: boolean };
         expect(body.authoritative).toBe(true);
+    });
+
+    it("skips the live Discord probe by default when ?probe=1 is omitted", async () => {
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1" });
+        const { res, calls } = await call("/archive/health", { kv });
+        expect(res.status).toBe(200);
+        expect(calls).toEqual([]);
+        const body = (await res.json()) as {
+            readProbe: { ok: boolean; skipped?: boolean; detail?: string };
+        };
+        expect(body.readProbe).toEqual({
+            ok: false,
+            skipped: true,
+            detail: "Live Discord probe skipped; pass ?probe=1 to run it.",
+        });
+    });
+
+    it("skips the live Discord probe when ?probe=1 is passed but ARCHIVE_CHANNEL_ID is blank", async () => {
+        const { res, calls } = await call("/archive/health?probe=1", { env: { ARCHIVE_CHANNEL_ID: "   " } });
+        expect(res.status).toBe(200);
+        expect(calls).toEqual([]);
+        const body = (await res.json()) as {
+            readProbe: { ok: boolean; skipped?: boolean; detail?: string };
+        };
+        expect(body.readProbe).toEqual({
+            ok: false,
+            skipped: true,
+            detail: "ARCHIVE_CHANNEL_ID is not configured.",
+        });
+    });
+
+    it("runs the live Discord probe with ?probe=1 and caches ok: true for 60s", async () => {
+        jest.useFakeTimers({ now: new Date("2026-10-01T12:00:00.000Z") });
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1" });
+        const first = await call("/archive/health?probe=1", {
+            kv,
+            messages: [archiveMessage("m1", "archived-1", "Standup")],
+        });
+        expect(first.res.status).toBe(200);
+        expect(first.calls.length).toBeGreaterThan(0);
+        const firstBody = (await first.res.json()) as {
+            readProbe: { ok: boolean; messages?: number; parsed?: number };
+        };
+        expect(firstBody.readProbe.ok).toBe(true);
+        expect(firstBody.readProbe.messages).toBe(1);
+        expect(firstBody.readProbe.parsed).toBe(1);
+
+        // Within 60s: cached result is returned with zero Discord calls.
+        jest.advanceTimersByTime(59_000);
+        const second = await call("/archive/health?probe=1", { kv });
+        expect(second.calls).toEqual([]);
+        const secondBody = (await second.res.json()) as {
+            readProbe: { ok: boolean; messages?: number; parsed?: number };
+        };
+        expect(secondBody.readProbe).toEqual(firstBody.readProbe);
+
+        // Past 60s: cache expires and Discord is probed again.
+        jest.advanceTimersByTime(2_000);
+        const third = await call("/archive/health?probe=1", { kv, messages: [] });
+        expect(third.calls.length).toBeGreaterThan(0);
+        const thirdBody = (await third.res.json()) as {
+            readProbe: { ok: boolean; messages?: number; parsed?: number };
+        };
+        expect(thirdBody.readProbe.ok).toBe(true);
+        expect(thirdBody.readProbe.messages).toBe(0);
+    });
+
+    it("caches ok: false probe results for 60s so failed probes cannot amplify Discord rate limits", async () => {
+        jest.useFakeTimers({ now: new Date("2026-10-01T12:00:00.000Z") });
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1" });
+        const first = await call("/archive/health?probe=1", { kv, failMessages: true });
+        expect(first.res.status).toBe(200);
+        expect(first.calls.length).toBeGreaterThan(0);
+        const firstBody = (await first.res.json()) as { readProbe: { ok: boolean; detail?: string } };
+        expect(firstBody.readProbe.ok).toBe(false);
+
+        jest.advanceTimersByTime(30_000);
+        const second = await call("/archive/health?probe=1", { kv });
+        expect(second.calls).toEqual([]);
+        const secondBody = (await second.res.json()) as { readProbe: { ok: boolean; detail?: string } };
+        expect(secondBody.readProbe).toEqual(firstBody.readProbe);
     });
 });
 

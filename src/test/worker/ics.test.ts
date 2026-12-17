@@ -258,6 +258,27 @@ describe("buildCalendar", () => {
         expect(lines.some((l) => l.startsWith("LOCATION"))).toBe(false);
     });
 
+    it("borrows EXDATE time-of-day from seriesStart (DTSTART) rather than rolled-forward event.start", () => {
+        // Discord advances `scheduled_start_time` across occurrences (and across DST),
+        // so `event.start` can have a different UTC time-of-day than `DTSTART` (`seriesStart`).
+        // RFC 5545 clients match EXDATE against DTSTART by value, so EXDATE must use `start`.
+        const lines = unfold(
+            build([
+                sampleEvent({
+                    id: "dst-series",
+                    name: "Weekly Build",
+                    start: "2026-11-12T00:00:00.000Z",
+                    seriesStart: "2026-10-01T23:00:00.000Z",
+                    isRecurring: true,
+                    recurrenceRule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=TH",
+                    cancelledDates: ["2026-10-15"],
+                }),
+            ]),
+        );
+        expect(lines).toContain("DTSTART:20261001T230000Z");
+        expect(lines).toContain("EXDATE:20261015T230000Z");
+    });
+
     it("serializes multiple events into separate VEVENT blocks", () => {
         const ics = build([
             sampleEvent({ id: "a", name: "First", start: "2026-10-01T19:00:00.000Z" }),

@@ -70,10 +70,35 @@ export default function CalendarSubscribe({ variant = "public", selectedChannels
     const [open, setOpen] = useState(false);
     const [copied, setCopied] = useState(false);
     const panelId = useId();
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const close = useCallback(() => setOpen(false), []);
     useCloseOnOtherDropdownOpen("calendar-subscribe", close);
+
+    useEffect(() => {
+        if (!open) return;
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            close();
+            toggleBtnRef.current?.focus();
+        };
+
+        const onPointerDown = (event: PointerEvent) => {
+            const target = event.target;
+            if (target instanceof Node && rootRef.current?.contains(target)) return;
+            close();
+        };
+
+        document.addEventListener("keydown", onKeyDown);
+        document.addEventListener("pointerdown", onPointerDown);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("pointerdown", onPointerDown);
+        };
+    }, [open, close]);
 
     useEffect(() => {
         return () => {
@@ -92,18 +117,21 @@ export default function CalendarSubscribe({ variant = "public", selectedChannels
             // the button still works in those environments.
             if (navigator.clipboard?.writeText) {
                 await navigator.clipboard.writeText(icsUrl);
-            } else {
-                const textarea = document.createElement("textarea");
-                textarea.value = icsUrl;
-                textarea.setAttribute("readonly", "");
-                textarea.style.position = "fixed";
-                textarea.style.opacity = "0";
-                document.body.appendChild(textarea);
+                return true;
+            }
+            const textarea = document.createElement("textarea");
+            textarea.value = icsUrl;
+            textarea.setAttribute("readonly", "");
+            textarea.style.position = "fixed";
+            textarea.style.opacity = "0";
+            document.body.appendChild(textarea);
+            try {
                 textarea.select();
-                document.execCommand("copy");
+                const ok = document.execCommand("copy");
+                return Boolean(ok);
+            } finally {
                 document.body.removeChild(textarea);
             }
-            return true;
         } catch {
             // Clipboard permission denied. Callers fall back to showing the
             // URL for manual copying rather than surfacing an error.
@@ -133,8 +161,9 @@ export default function CalendarSubscribe({ variant = "public", selectedChannels
     ];
 
     return (
-        <div className={`calendar-subscribe${open ? " calendar-subscribe--open" : ""}`}>
+        <div ref={rootRef} className={`calendar-subscribe${open ? " calendar-subscribe--open" : ""}`}>
             <button
+                ref={toggleBtnRef}
                 type="button"
                 className="btn btn--sm calendar-subscribe__toggle"
                 aria-expanded={open}

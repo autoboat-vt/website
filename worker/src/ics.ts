@@ -216,7 +216,7 @@ function buildEvent(event: IcsEvent, options: IcsOptions, now: Date): string[] {
     // whole VEVENT.
     if (event.isRecurring && event.recurrenceRule) {
         const exdates = (event.cancelledDates ?? [])
-            .map((d) => toExdateValue(d, event.start))
+            .map((d) => toExdateValue(d, start.toISOString()))
             .filter((v): v is string => v !== null);
         if (exdates.length > 0) lines.push(prop("EXDATE", exdates.join(",")));
     }

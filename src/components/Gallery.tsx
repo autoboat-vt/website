@@ -29,6 +29,7 @@ export default function Gallery({ images, onImageClick, ariaLabel = "Gallery" }:
                             src={img.src}
                             alt={img.alt}
                             loading="lazy"
+                            decoding="async"
                             className="block aspect-4/3 w-full rounded-lg object-cover transition-[transform,box-shadow] duration-300 hover:scale-[1.04] hover:shadow-[0_8px_16px_rgba(0,0,0,0.12)] dark:hover:shadow-[0_8px_16px_rgba(0,0,0,0.3)]"
                         />
                     </button>
@@ -38,6 +39,7 @@ export default function Gallery({ images, onImageClick, ariaLabel = "Gallery" }:
                         src={img.src}
                         alt={img.alt}
                         loading="lazy"
+                        decoding="async"
                         className="block aspect-4/3 w-full rounded-lg object-cover transition-[transform,box-shadow] duration-300 hover:scale-[1.04] hover:shadow-[0_8px_16px_rgba(0,0,0,0.12)] dark:hover:shadow-[0_8px_16px_rgba(0,0,0,0.3)]"
                     />
                 );

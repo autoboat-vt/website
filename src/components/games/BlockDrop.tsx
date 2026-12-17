@@ -278,6 +278,29 @@ function tryRotate(piece: ActivePiece, board: readonly number[]): ActivePiece {
 
 export type MoveAction = "left" | "right" | "rotate" | "softDrop" | "hardDrop";
 
+/** Keyboard bindings: arrow keys and WASD, plus space to hard drop. */
+const KEY_ACTIONS: Record<string, MoveAction> = {
+    ArrowLeft: "left",
+    ArrowRight: "right",
+    ArrowUp: "rotate",
+    ArrowDown: "softDrop",
+    a: "left",
+    d: "right",
+    w: "rotate",
+    s: "softDrop",
+    " ": "hardDrop",
+};
+
+/**
+ * Resolve a `KeyboardEvent.key` to a game action, or null for unrelated keys.
+ * Single-character keys are matched case-insensitively so Caps Lock or Shift
+ * still moves the piece.
+ */
+export function actionForKey(key: string): MoveAction | null {
+    const normalized = key.length === 1 ? key.toLowerCase() : key;
+    return KEY_ACTIONS[normalized] ?? null;
+}
+
 export default function BlockDrop() {
     const [state, setState] = useState<GameState>(freshState);
     const [running, setRunning] = useState(false);
@@ -335,23 +358,25 @@ export default function BlockDrop() {
     // Physical keyboard support, window-level so no focused input is needed.
     // preventDefault stops the page from scrolling on arrow and space keys.
     useEffect(() => {
-        const map: Record<string, MoveAction> = {
-            ArrowLeft: "left",
-            ArrowRight: "right",
-            ArrowUp: "rotate",
-            ArrowDown: "softDrop",
-            " ": "hardDrop",
-        };
         const onKeyDown = (event: KeyboardEvent) => {
+            if (!running || state.over) return;
             if (event.ctrlKey || event.metaKey || event.altKey) return;
-            const action = map[event.key];
+            const target = event.target;
+            if (
+                (event.key === " " || event.key === "Enter") &&
+                target instanceof Element &&
+                target.closest("button, a, input, select, textarea")
+            ) {
+                return;
+            }
+            const action = actionForKey(event.key);
             if (!action) return;
             event.preventDefault();
             move(action);
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [move]);
+    }, [running, state.over, move]);
 
     // Board plus the current piece, computed for rendering only.
     const displayBoard = useMemo(
@@ -379,8 +404,8 @@ export default function BlockDrop() {
         <div className="block-drop">
             <h2 className="m-0 mb-2 font-heading text-[clamp(22px,3vw,36px)] font-extrabold">Block Drop</h2>
             <p className="m-0 mb-4 text-sm text-hovercolor">
-                Stack falling pieces and fill rows to clear them. Arrow keys move and rotate; space drops the piece
-                straight down. Ten lines clears a level.
+                Stack falling pieces and fill rows to clear them. Arrow keys or WASD move and rotate; space drops the
+                piece straight down. Ten lines clears a level.
             </p>
             <div className="block-drop__layout">
                 <div className="block-drop__board" role="img" aria-label="Block Drop board">
@@ -442,7 +467,12 @@ export default function BlockDrop() {
                         </div>
                     )}
                     <div className="flex flex-col gap-2">
-                        <button type="button" className="btn btn--sm" onClick={() => setRunning((prev) => !prev)}>
+                        <button
+                            type="button"
+                            className="btn btn--sm"
+                            disabled={!started || state.over}
+                            onClick={() => setRunning((prev) => !prev)}
+                        >
                             {running ? "Pause" : "Resume"}
                         </button>
                         <button type="button" className="btn btn--sm" onClick={start}>

@@ -1,5 +1,5 @@
 import { AlertCircle, Check, Loader2, UserKey } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { SUBTEAM_CHANNELS } from "../lib/eventChannels";
 import {
     beginLogin,
@@ -155,8 +155,33 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
      */
     const [denied, setDenied] = useState<ManageError | null>(null);
     const panelId = useId();
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
     const close = useCallback(() => setOpen(false), []);
     useCloseOnOtherDropdownOpen("calendar-add-event", close);
+
+    useEffect(() => {
+        if (!open) return;
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            close();
+            toggleBtnRef.current?.focus();
+        };
+
+        const onPointerDown = (event: PointerEvent) => {
+            const target = event.target;
+            if (target instanceof Node && rootRef.current?.contains(target)) return;
+            close();
+        };
+
+        document.addEventListener("keydown", onKeyDown);
+        document.addEventListener("pointerdown", onPointerDown);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("pointerdown", onPointerDown);
+        };
+    }, [open, close]);
 
     // Form fields. Kept as strings so the inputs stay uncontrolled-looking and
     // an invalid intermediate value (a half-typed date) never crashes render.
@@ -309,8 +334,9 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
     const panelTitle = useMemo(() => (session ? `Add an event as ${session.name}` : "Add an event"), [session]);
 
     return (
-        <div className="calendar-add">
+        <div ref={rootRef} className="calendar-add">
             <button
+                ref={toggleBtnRef}
                 type="button"
                 className="btn btn--sm calendar-add__toggle"
                 aria-expanded={open}

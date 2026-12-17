@@ -55,7 +55,7 @@ function boundsOf(boats: BoatWithPosition[]): L.LatLngBounds | null {
 /**
  * Initial centering: on first data arrival, fits the map view to show the
  * selected boat and its waypoints. The map starts at DEFAULT_CENTER ([0,0])
- * which is usually far from the actual boats — without this one-time fit the
+ * which is usually far from the actual boats -- without this one-time fit the
  * user would see an empty ocean until they click "Recenter". Fires exactly
  * once (guarded by a ref) so it never overrides the user's subsequent pan/zoom.
  */
@@ -78,15 +78,15 @@ function CenterOnFirstData({ selectedBoat }: { selectedBoat: BoatWithPosition | 
  * the map on the selected boat when `fitTrigger` changes. Lives inside the
  * MapContainer so it can grab the map instance via useMap().
  *
- * Only fires on an explicit user action (the Recenter button) — polling
+ * Only fires on an explicit user action (the Recenter button) -- polling
  * new data does NOT trigger a recenter, so the user's pan/zoom is preserved
  * across updates. Uses fitBounds (not panTo) so the view adjusts both
- * center and zoom to bring the boat and its waypoints into view — a plain
+ * center and zoom to bring the boat and its waypoints into view -- a plain
  * panTo to the centroid would leave the boat off-center whenever waypoints
  * pull the average away from the boat's actual position.
  *
  * The latest `selectedBoat` is kept in a ref so the effect's dependency
- * array is just `[fitTrigger]` — without this, every 3s poll (which may
+ * array is just `[fitTrigger]` -- without this, every 3s poll (which may
  * update the selected boat's data) would re-run the effect and re-fit the
  * bounds, disrupting the user's zoom/pan each time new data arrives.
  */
@@ -113,7 +113,7 @@ function RecenterOnTrigger({
 }
 
 /**
- * Scale control — mimics ground_station's `control.scale().addTo(map)`.
+ * Scale control -- mimics ground_station's `control.scale().addTo(map)`.
  * Renders a small scale bar in the bottom-left of the map.
  */
 function ScaleControl() {
@@ -183,7 +183,7 @@ export default function LiveMap() {
         const onVisibility = () => {
             pausedRef.current = document.hidden;
             // On becoming visible again, immediately poll rather than waiting
-            // for the next interval tick — feels more "live".
+            // for the next interval tick -- feels more "live".
             if (!document.hidden) poll();
         };
         document.addEventListener("visibilitychange", onVisibility);
@@ -221,7 +221,7 @@ export default function LiveMap() {
      * that no longer has a position, fall back to the most-recent boat.
      * Runs whenever the fleet changes so the user always sees *some* boat
      * without having to re-pick. We intentionally don't override an
-     * explicit selection that's still valid — only stale/null ones.
+     * explicit selection that's still valid -- only stale/null ones.
      */
     useEffect(() => {
         const selectedStillValid =
@@ -261,7 +261,7 @@ export default function LiveMap() {
     // convention.
     const tileUrl = MAPTILER_TILE_URL;
     const tileAttribution =
-        '<a href="https://www.maptiler.com/copyright/" target="_blank">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap contributors</a>';
+        '<a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener noreferrer">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">&copy; OpenStreetMap contributors</a>';
 
     return (
         <section className="section mx-auto grid max-w-275 gap-6 px-4 py-10 lg:max-w-350">
@@ -284,6 +284,7 @@ export default function LiveMap() {
                         className="text-fontcolor underline decoration-current"
                     >
                         telemetry server
+                        <span className="sr-only"> (opens in a new tab)</span>
                     </a>
                     . Updates every {POLL_INTERVAL_MS / 1000}s; pauses when this tab is hidden.
                 </p>
@@ -297,11 +298,11 @@ export default function LiveMap() {
                     <span className="live-map__status text-sm text-fontcolor/70">
                         {loading && boats.length === 0 ? (
                             <>
-                                <Loader2 size={14} className="inline animate-spin" /> Connecting...
+                                <Loader2 size={14} className="inline animate-spin" aria-hidden="true" /> Connecting...
                             </>
                         ) : error ? (
                             <>
-                                <AlertCircle size={14} className="inline" /> Error
+                                <AlertCircle size={14} className="inline" aria-hidden="true" /> Error
                             </>
                         ) : (
                             <>
@@ -337,11 +338,16 @@ export default function LiveMap() {
                             </select>
                         </label>
                     )}
-                    <button type="button" onClick={handleRecenter} className="btn btn--primary btn--sm">
-                        <Crosshair size={14} /> Recenter
+                    <button
+                        type="button"
+                        onClick={handleRecenter}
+                        disabled={!selectedBoat}
+                        className="btn btn--primary btn--sm disabled:opacity-50"
+                    >
+                        <Crosshair size={14} aria-hidden="true" /> Recenter
                     </button>
                     <button type="button" onClick={handleRetry} className="btn btn--primary btn--sm">
-                        <RefreshCw size={14} /> Refresh now
+                        <RefreshCw size={14} aria-hidden="true" /> Refresh now
                     </button>
                 </div>
             </Card>
@@ -349,7 +355,11 @@ export default function LiveMap() {
             {error && boats.length === 0 && (
                 <Card className="live-map__error-card">
                     <div className="flex items-start gap-3">
-                        <AlertCircle size={24} className="mt-1 shrink-0 text-accent" />
+                        <AlertCircle
+                            size={24}
+                            className="mt-1 shrink-0 text-accent dark:text-[#e26d8f]"
+                            aria-hidden="true"
+                        />
                         <div>
                             <h4 className="m-0 text-xl font-bold">Can&apos;t reach the telemetry server</h4>
                             <p className="mt-1 text-sm text-fontcolor/70">{error}</p>
@@ -361,7 +371,7 @@ export default function LiveMap() {
                                 requests from this site.
                             </p>
                             <button type="button" onClick={handleRetry} className="mt-3 btn btn--solid btn--sm">
-                                <RefreshCw size={14} /> Try again
+                                <RefreshCw size={14} aria-hidden="true" /> Try again
                             </button>
                         </div>
                     </div>
@@ -372,7 +382,7 @@ export default function LiveMap() {
                 telemetry right); stacked on narrow viewports. Wrapped together
                 so the grid owns both children.
 
-                The map is only rendered when there's a selected boat to draw —
+                The map is only rendered when there's a selected boat to draw --
                 hiding it entirely (rather than showing an empty ocean at 0,0)
                 when no boats are registered, none are reporting, or the initial
                 load failed. The map stays mounted across transient poll errors
@@ -385,12 +395,12 @@ export default function LiveMap() {
                     <Card className="live-map__card">
                         {error && boats.length > 0 && (
                             <div
-                                className="live-map__stale-banner mb-3 flex items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-sm text-accent"
+                                className="live-map__stale-banner mb-3 flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-sm text-[#861f41] dark:border-[#e26d8f]/40 dark:bg-[#e26d8f]/10 dark:text-[#f0a3b8]"
                                 role="status"
                             >
-                                <AlertCircle size={14} className="shrink-0" />
+                                <AlertCircle size={14} className="shrink-0" aria-hidden="true" />
                                 <span>
-                                    Connection lost — showing last known positions.{" "}
+                                    Connection lost - showing last known positions.{" "}
                                     <button
                                         type="button"
                                         onClick={handleRetry}
@@ -453,7 +463,7 @@ export default function LiveMap() {
             {!selectedBoat && !error && boats.length === 0 && !loading && (
                 <Card>
                     <div className="flex flex-col items-center gap-3 py-8 text-center">
-                        <Sailboat size={48} className="text-fontcolor/30" />
+                        <Sailboat size={48} className="text-fontcolor/30" aria-hidden="true" />
                         <h4 className="m-0 text-xl font-bold">No boats registered</h4>
                         <p className="max-w-md text-sm text-fontcolor/70">
                             No instances are registered on the telemetry server yet. Boats will appear here

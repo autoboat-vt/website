@@ -18,8 +18,8 @@
  * right the last time too.
  */
 
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 const WORKER_DIR = resolve(__dirname, "../../../worker");
 
@@ -60,6 +60,28 @@ function readBindingSuffixIdentifiers(source: string): Set<string> {
     return names;
 }
 
+/** Recursively collect every `.ts` file under a directory. */
+function collectTypeScriptFiles(dir: string): string[] {
+    const files: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+            files.push(...collectTypeScriptFiles(full));
+        } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+            files.push(full);
+        }
+    }
+    return files;
+}
+
+/** Strip JSONC comments (`// ...` and `/* ... *\/`) while preserving string literals. */
+function parseJsonc(raw: string): Record<string, unknown> {
+    const stripped = raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (match) =>
+        match.startsWith('"') ? match : "",
+    );
+    return JSON.parse(stripped) as Record<string, unknown>;
+}
+
 describe("worker binding configuration", () => {
     it("binds the R2 bucket as GALLERY_BUCKET", () => {
         // The exact name the code reads. A rename here without a rename there
@@ -75,10 +97,12 @@ describe("worker binding configuration", () => {
 
     it("declares every bucket/KV binding the Worker reads off env", () => {
         const declared = declaredBindings();
-        const used = new Set([
-            ...readBindingSuffixIdentifiers(readFileSync(resolve(WORKER_DIR, "src/index.ts"), "utf8")),
-            ...readBindingSuffixIdentifiers(readFileSync(resolve(WORKER_DIR, "src/gallerySync.ts"), "utf8")),
-        ]);
+        const used = new Set<string>();
+        for (const file of collectTypeScriptFiles(resolve(WORKER_DIR, "src"))) {
+            for (const name of readBindingSuffixIdentifiers(readFileSync(file, "utf8"))) {
+                used.add(name);
+            }
+        }
 
         // Sanity-check the parsers: if both sides silently produced nothing,
         // the assertion below would pass with no coverage at all.
@@ -86,6 +110,14 @@ describe("worker binding configuration", () => {
 
         const missing = [...used].filter((name) => !declared.has(name));
         expect(missing).toEqual([]);
+    });
+
+    it("enables Worker traces under observability", () => {
+        const config = parseJsonc(wrangler) as {
+            observability?: { enabled?: boolean; traces?: { enabled?: boolean } };
+        };
+        expect(config.observability?.enabled).toBe(true);
+        expect(config.observability?.traces?.enabled).toBe(true);
     });
 
     it("names the gallery bucket by its real name", () => {

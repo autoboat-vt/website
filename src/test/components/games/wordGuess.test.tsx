@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import WordGuess, {
     evaluateGuess,
     type GradedGuess,
@@ -158,5 +158,46 @@ describe("WordGuess component", () => {
         render(<WordGuess />);
         expect(screen.getByText("Enter")).toBeDefined();
         expect(screen.getByText("Backspace")).toBeDefined();
+    });
+
+    test("Enter on focused Backspace does not submit the guess", () => {
+        render(<WordGuess />);
+        fireEvent.keyDown(window, { key: "A" });
+        fireEvent.keyDown(window, { key: "B" });
+
+        const backspace = screen.getByRole("button", { name: "Backspace" });
+        backspace.focus();
+        fireEvent.keyDown(backspace, { key: "Enter" });
+        expect(screen.getByRole("status")).toHaveTextContent("");
+
+        fireEvent.click(backspace);
+        const tiles = screen.getAllByRole("img");
+        expect(tiles[0]).toHaveAttribute("aria-label", "A, entered");
+        expect(tiles[1]).toHaveAttribute("aria-label", "empty");
+    });
+
+    test("exposes accessible tile status via role=img and aria-label", () => {
+        const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0); // WORDS[0] === "ABACK"
+        try {
+            render(<WordGuess />);
+            const tiles = screen.getAllByRole("img");
+            expect(tiles).toHaveLength(MAX_GUESSES * WORD_LENGTH);
+            expect(tiles[0]).toHaveAttribute("aria-label", "empty");
+
+            for (const ch of "ACORN") {
+                fireEvent.keyDown(window, { key: ch });
+            }
+            expect(tiles[0]).toHaveAttribute("aria-label", "A, entered");
+            expect(tiles[4]).toHaveAttribute("aria-label", "N, entered");
+
+            fireEvent.keyDown(window, { key: "Enter" });
+            expect(tiles[0]).toHaveAttribute("aria-label", "A, correct spot");
+            expect(tiles[1]).toHaveAttribute("aria-label", "C, wrong spot");
+            expect(tiles[2]).toHaveAttribute("aria-label", "O, not in word");
+            expect(tiles[3]).toHaveAttribute("aria-label", "R, not in word");
+            expect(tiles[4]).toHaveAttribute("aria-label", "N, not in word");
+        } finally {
+            randomSpy.mockRestore();
+        }
     });
 });

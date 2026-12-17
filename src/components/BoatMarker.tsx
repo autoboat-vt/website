@@ -51,7 +51,7 @@ export default function BoatMarker({ boat }: BoatMarkerProps) {
 
     // The detailed telemetry card below the map (BoatDetails) shows the
     // same fields as always-visible tiles, so the marker itself has no
-    // click popup — keeps the map uncluttered and avoids re-rendering the
+    // click popup - keeps the map uncluttered and avoids re-rendering the
     // popup content on every poll.
     return (
         <Marker

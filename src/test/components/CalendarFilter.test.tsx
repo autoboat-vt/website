@@ -180,4 +180,27 @@ describe("CalendarFilter", () => {
         fireEvent(document, new CustomEvent("autoboat:calendar-dropdown-open", { detail: "calendar-filter" }));
         expect(screen.getByRole("heading", { name: "Subteams" })).toBeInTheDocument();
     });
+
+    it("closes on Escape and returns focus to the toggle button", () => {
+        renderFilter();
+        const toggle = screen.getByRole("button", { name: /^Filter/ });
+        fireEvent.click(toggle);
+        expect(screen.getByRole("heading", { name: "Subteams" })).toBeInTheDocument();
+
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(screen.queryByRole("heading", { name: "Subteams" })).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(toggle);
+    });
+
+    it("closes on outside pointerdown while staying open on inside pointerdown", () => {
+        renderFilter();
+        openPanel();
+        const panel = screen.getByRole("heading", { name: "Subteams" });
+
+        fireEvent.pointerDown(panel);
+        expect(screen.getByRole("heading", { name: "Subteams" })).toBeInTheDocument();
+
+        fireEvent.pointerDown(document.body);
+        expect(screen.queryByRole("heading", { name: "Subteams" })).not.toBeInTheDocument();
+    });
 });

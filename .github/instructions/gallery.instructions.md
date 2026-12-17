@@ -1,6 +1,6 @@
 ---
 description: "Use when working on the gallery: the Google Drive folder sync, the R2 mirror, the officer upload UI, hiding/restoring a photo, ordering the photos, the service-account credentials, or the gallery manifest. Covers why Drive is the source of truth and R2 the delivery mirror, the reconciliation rules in gallery.ts, the sync batch limits, HEIC rejection, the two registered OAuth redirect URIs, and the gallery test suites."
-applyTo: "worker/src/{googleAuth,drive,gallery,gallerySync,galleryUpload}.ts, src/lib/{galleryClient,galleryView,imageConvert,loginRedirect}.ts, src/components/{GalleryUpload,ImageModal}.tsx, src/pages/Gallery.tsx, worker/wrangler.jsonc, src/test/{lib,worker,pages,components}/*gallery*.test.ts, src/test/lib/imageConvert.test.ts, src/test/worker/galleryRoutes.test.ts, src/test/worker/galleryConfig.test.ts, src/test/worker/oauthRedirect.test.ts"
+applyTo: "worker/src/{googleAuth,drive,gallery,gallerySync,galleryUpload}.ts, worker/src/routes/gallery.ts, src/lib/{galleryClient,galleryPhoto,galleryView,imageConvert,loginRedirect}.ts, src/components/{GalleryUpload,ImageModal}.tsx, src/pages/Gallery.tsx, worker/wrangler.jsonc, src/test/{lib,worker,pages,components}/*gallery*.test.ts, src/test/lib/imageConvert.test.ts, src/test/worker/galleryRoutes.test.ts, src/test/worker/galleryConfig.test.ts, src/test/worker/oauthRedirect.test.ts"
 ---
 
 # Gallery: Google Drive -> R2 -> the website
@@ -31,7 +31,7 @@ WARNING: **Never hotlink Drive.** `webContentLink` and `lh3.googleusercontent.co
 ### The R2 binding must be named `GALLERY_BUCKET`
 
 `wrangler.jsonc` declares the bucket under `r2_buckets` with
-`"binding": "GALLERY_BUCKET"`, and `worker/src/index.ts` reads
+`"binding": "GALLERY_BUCKET"`, and `worker/src/routes/gallery.ts` reads
 `env.GALLERY_BUCKET` (`handleGetGalleryImage`) plus `gallerySync.ts` reads it for
 list/put/delete.
 
@@ -129,7 +129,8 @@ WARNING: **Subfolders are not traversed.** Only direct children of the configure
 | Route | Auth | Notes |
 | ----- | ---- | ----- |
 | `GET /gallery` | public | Manifest; only mirror-complete, non-hidden images. |
-| `GET /gallery/image/{id}` | public | Streams from R2, immutable-cached. |
+| `GET /gallery/{photoId}` | public | Per-photo Open Graph HTML (200 if found, 404 otherwise). |
+| `GET /gallery/image/{id}` | public | Streams from R2 (or proxies curated `site-` photos). |
 | `POST /manage/gallery` | officer session | Writes Drive, then mirrors. |
 | `PATCH /manage/gallery/{id}` | officer session | Hides or restores one photo. |
 | `GET /manage/gallery/hidden` | officer session | The removed photos, for restore. |
@@ -176,8 +177,11 @@ is deliberately a different function.
 ### Copy link is on EVERY photo
 
 Every tile carries a `photoId`: a Drive file id for a Drive photo, or a stable
-synthetic slug for a curated one (`curatedPhotoId` in `galleryView.ts`, shaped
-`site-<subteam>-<name>`). `buildGalleryTiles` guarantees it, so the lightbox can
+synthetic slug for a curated one (`curatedPhotoId` in `src/lib/galleryPhoto.ts`,
+re-exported by `galleryView.ts`, shaped `site-<subteam>-<name>`). `galleryPhoto.ts`
+is DOM-free so `worker/src/routes/gallery.ts` can share `curatedPhotoId` and
+`altFromFileName` without pulling `galleryClient.ts` browser globals into
+`worker/tsconfig.json`. `buildGalleryTiles` guarantees `photoId`, so the lightbox can
 offer **Copy link for all 40-odd photos**, not just the Drive half.
 
 WARNING: **This was a bug for a while: "not all images have the copy link
@@ -195,12 +199,18 @@ WARNING: **Copy link is universal; REMOVE is not.** The remove action still
 requires `session && modalImage.driveId`, because a curated photo has no Drive
 file and the hide endpoint would 404 on it.
 
-WARNING: **`/gallery/<id>` returns HTTP 404 with the app shell as the body.** S3
-has no file at that path, so it serves the configured 404 error document, which
-`spa-fallback.mjs` writes as a copy of `index.html` -- the app therefore boots
-and the router takes over correctly. The consequence is that link previews and
-crawlers see a 404 status, so a shared photo link does not unfurl. Verified
-against production.
+WARNING: **On raw S3, `/gallery/<id>` still returns HTTP 404 with the app shell
+as the body; Worker-side OG tags are prepared in `worker/src/routes/gallery.ts`.**
+S3 has no file at that path, so it serves `404.html` (`index.html` copy) and the
+app boots cleanly in a browser, while link previews on S3 alone see a 404. In
+`worker/src/routes/gallery.ts`, `GET /gallery/:photoId` serves HTTP `200` HTML
+with escaped per-photo Open Graph/Twitter tags for published Drive photos and
+curated `site-` photos (fetching `${SITE_ORIGIN}/404.html` with an
+`X-Autoboat-Worker: 1` loop guard or falling back to standalone HTML5), and
+`GET /gallery/image/:fileId` falls back to proxying curated `site-` images from
+`SITE_ORIGIN` with a 5s header timeout (`502` on upstream failure).
+`VITE_GALLERY_IMAGE_BASE` in `src/lib/galleryClient.ts` stays unchanged (`""`)
+until Cloudflare fronts the site domain.
 
 WARNING: **Do NOT use `window.history.length` to decide whether Back is safe.**
 It counts the whole browser session, so a permalink opened in a fresh tab reports
@@ -253,19 +263,27 @@ NOTE: The hide route costs two KV writes (the hidden set, then the manifest). Bo
 
 ## Reordering photos
 
-A signed-in officer drags photos **directly on the grid** -- no panel to open.
+A signed-in officer reorders **directly on the grid** -- no panel to open.
 This is the ONLY reorder UI; the panel used to carry a duplicate drag list and it
 was removed.
+
+Each tile is wrapped in `<div className="gallery-tile" data-tile-key={photo.key}>`
+containing:
+
+1. `.gallery-tile__trigger` (`<button type="button">`): opens the lightbox on click and handles desktop mouse HTML5 drag (`draggable={canReorder}`).
+2. `.gallery-tile__controls` (sibling `<div>`, rendered when `canReorder && renderedTiles.length > 1`, never nested inside `<button>`):
+   - Move earlier (`ChevronLeft`) and Move later (`ChevronRight`) buttons with explicit `aria-label`s naming `photo.alt`. They use `aria-disabled` + click early-return guards rather than HTML `disabled` so moving a tile to the first or last slot never drops keyboard focus to `document.body`, and update an `aria-live="polite"` status region (`orderAnnouncement`, cleared on save rollback).
+   - Touch/pen Pointer Events drag handle (`.gallery-tile__handle` with `touch-action: none` in CSS so touch dragging never fights page scroll): ignores `pointerType === "mouse"`, enters active drag after >8px movement, and resolves the drop target via `document.elementFromPoint` (falling back to `overKey` when `elementFromPoint` is unavailable, e.g. jsdom).
 
 WARNING: **The saved order is a list of TILE KEYS (`drive:<id>` / `site:<src>`), not Drive ids.** The grid is half Drive photos and half curated photos compiled into the site, and the Worker only knows the Drive half -- an id-only sequence can therefore only describe part of the page, which is exactly what made "some images can't be reordered". Keys are unique across both sources, so one sequence covers the whole grid: the Worker sorts its own entries and the browser applies the rest.
 
 WARNING: **`DRIVE_TILE_PREFIX` is duplicated** in `worker/src/gallery.ts` and `src/lib/galleryView.ts`. The site cannot import from the Worker (that code must not ship in the bundle), so changing one literal silently breaks matching against saved orders. Edit both, and keep `galleryOrder.test.ts` pinning the format.
 
-WARNING: **Every tile is draggable for an officer, curated photos included.** Do not reintroduce a `photo.driveId` check on `canReorder` -- that was the bug. `driveId` still gates REMOVAL (the hide endpoint needs it) and nothing else.
+WARNING: **Every tile is draggable and reorderable for an officer, curated photos included.** Do not reintroduce a `photo.driveId` check on `canReorder` -- that was the bug. `driveId` still gates REMOVAL (the hide endpoint needs it) and nothing else.
 
 NOTE: The put route still accepts a bare `{ "ids": [...] }` body and normalizes each entry to `drive:<id>`, so a hand-written curl call keeps working.
 
-WARNING: **Native HTML5 drag does not fire on touch devices** (`dragstart` never happens on a phone), and a `draggable` `<button>` cannot be dragged from the keyboard. Reordering is therefore desktop-pointer-only today. There is no button fallback -- that went with the panel list, and restoring one means either a touch-capable drag implementation or a per-tile move control on the grid.
+NOTE: Receiving a `401` `ManageError` in `reorderTo` (`Gallery.tsx`) or `RemovedPhotos.restore` (`GalleryUpload.tsx`) calls `clearSession()` (and clears session state in `Gallery.tsx`) before surfacing the error.
 
 WARNING: **A drag is usually followed by a `click`, which would pop the lightbox for the photo just moved.** `dragEnd` clears the drag state BEFORE that click runs, so an `if (dragKey) return` guard is dead code -- it passes in a test that fires `click` by hand but not in a real browser. The guard is a timestamp (`lastDragEndRef`, 250ms window). A ref, not state: it would otherwise re-render the grid on every drag for a value only the click handler reads. `Gallery.test.tsx` pins it.
 
@@ -303,7 +321,7 @@ NOTE: Adding a photo for Meet the Team / subteam content still means editing `sr
 
 WARNING: **The route check is the only gate on upload AND on hide.** The Drive write uses the service account's credentials, so Google enforces nothing about the caller -- the same shape as event creation. Both reuse `canCreateEvents` rather than adding a parallel flag, because "may manage the team's public presence" is one decision and two flags would drift.
 
-WARNING: **`/gallery` and `/gallery/image/*` must stay OUT of the management CORS group** in `index.ts`. Putting them in advertises POST/DELETE and an Authorization header on public image endpoints and makes the browser preflight every image.
+WARNING: **`/gallery` and `/gallery/image/*` (and `/gallery/:photoId`) must stay OUT of `isManagement` CORS** in `worker/src/index.ts`. Putting them in advertises POST/DELETE and an Authorization header on public image/page endpoints and makes the browser preflight every image.
 
 WARNING: **`/gallery` returns 503, not an empty 200, when Drive is unconfigured.** An empty list reads as "all the photos are gone". The message names the missing variable -- names only, never values, because it is a public response.
 

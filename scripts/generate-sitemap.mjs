@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, "..");
-const distDir = join(root, "dist");
+const distDir = process.env.AUTOBOAT_DIST_DIR ? resolve(process.env.AUTOBOAT_DIST_DIR) : join(root, "dist");
 
 const seo = JSON.parse(readFileSync(join(root, "src/lib/seoRoutes.json"), "utf8"));
 const siteUrl = seo.siteUrl.replace(/\/+$/, "");
