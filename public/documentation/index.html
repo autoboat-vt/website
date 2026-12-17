@@ -185,12 +185,16 @@
                 // deep link lands on the equivalent page instead of the docs home.
                 var mountPath = "/documentation";
                 var pathname = window.location.pathname;
-                var relative = pathname.indexOf(mountPath) === 0 ? pathname.slice(mountPath.length) : "/";
+                var relative = "/";
+                if (pathname === mountPath || pathname.indexOf(mountPath + "/") === 0) {
+                    relative = pathname.slice(mountPath.length) || "/";
+                }
                 // S3 302s a bare path to its trailing-slash form; normalize so the
                 // framed URL matches what MkDocs generated.
                 if (relative !== "" && relative.charAt(relative.length - 1) !== "/") relative += "/";
 
-                var frameSrc = DOCS_ORIGIN + relative;
+                var canonicalUrl = DOCS_ORIGIN + relative;
+                var frameSrc = canonicalUrl + window.location.search + window.location.hash;
 
                 var frame = document.getElementById("docs-frame");
                 var fallback = document.getElementById("fallback");
@@ -201,7 +205,7 @@
                 // The canonical always names the docs page being shown, so a
                 // deep link does not all collapse onto the docs home.
                 var canonical = document.querySelector('link[rel="canonical"]');
-                if (canonical) canonical.setAttribute("href", frameSrc);
+                if (canonical) canonical.setAttribute("href", canonicalUrl);
 
                 // A cross-origin iframe that fails to load fires no error event the
                 // embedding page can observe, so there is nothing to listen for. So
@@ -221,6 +225,8 @@
                 // wrong, the frame stays blank with no fallback. Check the browser
                 // console for "Refused to frame" in that case.
                 fetch(frameSrc, { mode: "no-cors", cache: "no-store" }).catch(function () {
+                    frame.hidden = true;
+                    fallback.setAttribute("role", "alert");
                     fallback.setAttribute("data-visible", "true");
                     primary.focus();
                 });

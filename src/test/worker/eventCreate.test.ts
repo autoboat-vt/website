@@ -118,6 +118,26 @@ describe("validateCreateEvent -- rejections", () => {
         expectOk(create({ description: "a".repeat(MAX_DESCRIPTION_LENGTH) }));
     });
 
+    it("enforces the description length limit after appending Location or Stop-On lines", () => {
+        const res = create({
+            description: "a".repeat(950),
+            location: "Lavery Hall 335, Virginia Tech Campus, Blacksburg VA",
+        });
+        expect(res).toEqual({
+            ok: false,
+            error: `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.`,
+        });
+        const resStopOn = create({
+            description: "a".repeat(990),
+            recurrence: { frequency: "WEEKLY", byWeekday: [3] },
+            stopOn: "2026-12-09",
+        });
+        expect(resStopOn).toEqual({
+            ok: false,
+            error: `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.`,
+        });
+    });
+
     it("rejects an invalid start time", () => {
         expect(create({ start: "not-a-date" }).ok).toBe(false);
         expect(create({ start: "" }).ok).toBe(false);

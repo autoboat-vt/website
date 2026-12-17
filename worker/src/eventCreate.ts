@@ -357,6 +357,9 @@ export function validateCreateEvent(
     // else), and it is written AFTER the location line so the two conventions
     // each keep their own line.
     const described = stopOn ? withStopOnLine(description, stopOn) : description;
+    if (described && described.length > MAX_DESCRIPTION_LENGTH) {
+        return { ok: false, error: `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.` };
+    }
 
     const body: DiscordCreateEventBody = {
         name,

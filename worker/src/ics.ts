@@ -92,7 +92,7 @@ const ICS_STATUS: Record<IcsEvent["status"], string> = {
 const encoder = new TextEncoder();
 
 /**
- * Escape a value for an iCalendar TEXT property (RFC 5545 §3.3.11).
+ * Escape a value for an iCalendar TEXT property (RFC 5545 Section 3.3.11).
  * The backslash pass must run first or it would double-escape the escapes
  * added by the later passes.
  */
@@ -106,7 +106,7 @@ function escapeText(value: string): string {
 
 /**
  * Fold a content line to <= 75 octets, with continuation lines starting with
- * a single space (RFC 5545 §3.1). The limit is in octets, so count UTF-8
+ * a single space (RFC 5545 Section 3.1). The limit is in octets, so count UTF-8
  * bytes rather than UTF-16 code units -- splitting a multi-byte character
  * would corrupt the feed. `for...of` iterates code points, so each `ch` is a
  * whole character.
@@ -143,7 +143,8 @@ function formatUtc(date: Date): string {
 
 /** Build a plain (un-escaped) property line -- used for non-TEXT value types. */
 function prop(name: string, value: string): string {
-    return foldLine(`${name}:${value}`);
+    const clean = value.replace(/[\r\n]+/g, "");
+    return foldLine(`${name}:${clean}`);
 }
 
 /** Build an escaped TEXT property line (SUMMARY, DESCRIPTION, LOCATION). */
@@ -183,7 +184,7 @@ function buildEvent(event: IcsEvent, options: IcsOptions, now: Date): string[] {
     if (event.description) lines.push(textProp("DESCRIPTION", event.description));
     if (event.location) lines.push(textProp("LOCATION", event.location));
 
-    lines.push(prop("STATUS", ICS_STATUS[event.status]));
+    lines.push(prop("STATUS", ICS_STATUS[event.status] ?? "CONFIRMED"));
     // URL is a URI value type -- do not run it through escapeText, which
     // would mangle any comma or semicolon in the query string.
     lines.push(prop("URL", `https://discord.com/channels/${options.guildId}/${event.id}`));
@@ -192,7 +193,12 @@ function buildEvent(event: IcsEvent, options: IcsOptions, now: Date): string[] {
     // body without the leading "RRULE:" prefix (matching the JSON payload's
     // `recurrenceRule` field); anything else is dropped rather than risking
     // a rule that makes clients reject the whole calendar.
-    if (event.isRecurring && event.recurrenceRule && /^FREQ=/i.test(event.recurrenceRule)) {
+    if (
+        event.isRecurring &&
+        event.recurrenceRule &&
+        /^FREQ=/i.test(event.recurrenceRule) &&
+        !/[\r\n]/.test(event.recurrenceRule)
+    ) {
         lines.push(prop("RRULE", event.recurrenceRule));
     }
 

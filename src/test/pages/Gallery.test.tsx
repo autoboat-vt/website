@@ -134,7 +134,8 @@ describe("Gallery page", () => {
         mockManifest({ syncedAt: null, images: [], pending: 0, warning: null });
         render(<Gallery />);
 
-        expect(screen.getByAltText("Computer Vision System")).toBeInTheDocument();
+        expect(await screen.findByAltText("Computer Vision System")).toBeInTheDocument();
+        await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(1));
     });
 
     it("offers the officer sign-in control", async () => {
@@ -144,6 +145,75 @@ describe("Gallery page", () => {
         // Rendered for everyone -- the Worker is the gate, and hiding it would
         // leave an officer unable to discover the feature.
         expect(screen.getByRole("button", { name: /officer sign-in|add photos/i })).toBeInTheDocument();
+        await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(1));
+    });
+
+    it("applies manifest.order across mixed Drive and curated tiles", async () => {
+        const firstCurated = ALL_GALLERY_IMAGES[1] ?? ALL_GALLERY_IMAGES[0];
+        if (!firstCurated) throw new Error("expected curated images");
+        mockManifest({
+            syncedAt: Date.now(),
+            images: [
+                { id: "alpha", name: "alpha.jpg", width: null, height: null, modifiedTime: null },
+                { id: "bravo", name: "bravo.jpg", width: null, height: null, modifiedTime: null },
+            ],
+            pending: 0,
+            warning: null,
+            order: [`site:${firstCurated.src}`, "drive:bravo", "drive:alpha"],
+        });
+        const { container } = render(<Gallery />);
+
+        await waitFor(() => {
+            const firstThree = Array.from(container.querySelectorAll(".photo-container img"))
+                .slice(0, 3)
+                .map((img) => img.getAttribute("alt"));
+            expect(firstThree).toEqual([firstCurated.alt, "bravo", "alpha"]);
+        });
+    });
+
+    it("synchronizes officer session immediately after ?code= sign-in and sign-out", async () => {
+        globalThis.history.replaceState({}, "", "/gallery/?code=login-code&state=xyz");
+        const fn = jest.fn().mockImplementation(async (url: string) => {
+            if (url.endsWith("/manage/auth/callback")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ token: "tok", name: "Officer", expiresIn: 7200 }),
+                };
+            }
+            if (url.endsWith("/manage/gallery/hidden")) {
+                return { ok: true, status: 200, json: async () => ({ images: [] }) };
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    syncedAt: Date.now(),
+                    images: [{ id: "alpha", name: "alpha.jpg", width: null, height: null, modifiedTime: null }],
+                    pending: 0,
+                    warning: null,
+                    order: [],
+                }),
+            };
+        });
+        globalThis.fetch = fn as unknown as typeof fetch;
+
+        const { container } = render(<Gallery />);
+
+        await waitFor(() => {
+            expect(screen.getByRole("button", { name: /^add photos$/i })).toBeInTheDocument();
+            expect(container.querySelector(".photo-container > button")).toHaveAttribute("draggable", "true");
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: /^add photos$/i }));
+        fireEvent.click(screen.getByRole("button", { name: /sign out/i }));
+
+        await waitFor(() => {
+            expect(container.querySelector(".photo-container > button")).toHaveAttribute("draggable", "false");
+        });
+
+        globalThis.localStorage?.clear();
+        globalThis.history.replaceState({}, "", "/gallery/");
     });
 });
 
@@ -501,5 +571,46 @@ describe("Gallery photo permalinks", () => {
         await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
         expect(screen.getByRole("button", { name: /copy link/i })).toBeInTheDocument();
         expect(screen.queryByRole("button", { name: /remove from gallery/i })).not.toBeInTheDocument();
+    });
+
+    it("keeps the lightbox open when pressing Enter or Space on Copy link", async () => {
+        mockManifest();
+        render(<Gallery />, { route: "/gallery/alpha" });
+
+        const button = await screen.findByRole("button", { name: /copy link/i });
+        button.focus();
+        fireEvent.keyDown(button, { key: "Enter" });
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+        fireEvent.keyDown(button, { key: " " });
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+
+    it("falls back to execCommand when navigator.clipboard is unavailable", async () => {
+        mockManifest();
+        const prevClipboard = navigator.clipboard;
+        Object.defineProperty(globalThis.navigator, "clipboard", {
+            value: undefined,
+            configurable: true,
+            writable: true,
+        });
+        const execCommand = jest.fn(() => true);
+        Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true, writable: true });
+
+        try {
+            render(<Gallery />, { route: "/gallery/alpha" });
+
+            const button = await screen.findByRole("button", { name: /copy link/i });
+            fireEvent.click(button);
+
+            await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
+            expect(screen.getByRole("button", { name: /link copied/i })).toBeInTheDocument();
+        } finally {
+            Object.defineProperty(globalThis.navigator, "clipboard", {
+                value: prevClipboard,
+                configurable: true,
+                writable: true,
+            });
+        }
     });
 });

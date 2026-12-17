@@ -23,7 +23,7 @@ export default function BoatTrends({ boat, history }: BoatTrendsProps) {
 
     return (
         <div className="boat-trends">
-            <div className="boat-trends__plots" role="tabpanel">
+            <div className="boat-trends__plots">
                 <TrendPlot
                     samples={samples}
                     field="speed"

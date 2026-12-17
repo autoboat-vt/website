@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react";
-import { lazy, Suspense, useEffect } from "react";
+import { Component, type ErrorInfo, lazy, type ReactNode, Suspense, useEffect } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import Footer from "./components/Footer";
 import Header from "./components/Header";
@@ -50,6 +50,39 @@ function RouteFallback() {
             <span>Loading...</span>
         </div>
     );
+}
+
+interface RouteErrorBoundaryState {
+    hasError: boolean;
+}
+
+class RouteErrorBoundary extends Component<{ children: ReactNode }, RouteErrorBoundaryState> {
+    override state: RouteErrorBoundaryState = { hasError: false };
+
+    static getDerivedStateFromError(): RouteErrorBoundaryState {
+        return { hasError: true };
+    }
+
+    override componentDidCatch(_error: Error, _info: ErrorInfo): void {
+        // Error boundary fallback is rendered for the user.
+    }
+
+    override render() {
+        if (this.state.hasError) {
+            return (
+                <div className="mx-auto my-12 max-w-md rounded-xl border border-cardborder bg-card p-6 text-center shadow-sm">
+                    <h1 className="font-heading text-xl font-bold text-fontcolor">Something went wrong</h1>
+                    <p className="mt-2 text-sm text-hovercolor">
+                        This page failed to load. If the site was just updated, reloading will fetch the latest files.
+                    </p>
+                    <button type="button" className="btn btn--sm mt-4" onClick={() => globalThis.location?.reload?.()}>
+                        Reload page
+                    </button>
+                </div>
+            );
+        }
+        return this.props.children;
+    }
 }
 
 export default function App() {
@@ -104,22 +137,24 @@ export default function App() {
         <>
             <Header />
             <main>
-                <Suspense fallback={<RouteFallback />}>
-                    <Routes>
-                        <Route path="/" element={<Home />} />
-                        <Route path="/ourteam" element={<OurTeam />} />
-                        <Route path="/fleet" element={<Fleet />} />
-                        <Route path="/sponsors" element={<Sponsors />} />
-                        <Route path="/other-pages" element={<OtherPages />} />
-                        <Route path="/calendar" element={<Calendar />} />
-                        <Route path="/gallery" element={<Gallery />} />
-                        <Route path="/gallery/:photoId" element={<Gallery />} />
-                        <Route path="/live" element={<LiveMap />} />
-                        <Route path="/metrics" element={<Metrics />} />
-                        <Route path="/calendar/officers" element={<Officers />} />
-                        <Route path="*" element={<Home />} />
-                    </Routes>
-                </Suspense>
+                <RouteErrorBoundary key={location.pathname}>
+                    <Suspense fallback={<RouteFallback />}>
+                        <Routes>
+                            <Route path="/" element={<Home />} />
+                            <Route path="/ourteam" element={<OurTeam />} />
+                            <Route path="/fleet" element={<Fleet />} />
+                            <Route path="/sponsors" element={<Sponsors />} />
+                            <Route path="/other-pages" element={<OtherPages />} />
+                            <Route path="/calendar" element={<Calendar />} />
+                            <Route path="/gallery" element={<Gallery />} />
+                            <Route path="/gallery/:photoId" element={<Gallery />} />
+                            <Route path="/live" element={<LiveMap />} />
+                            <Route path="/metrics" element={<Metrics />} />
+                            <Route path="/calendar/officers" element={<Officers />} />
+                            <Route path="*" element={<Home />} />
+                        </Routes>
+                    </Suspense>
+                </RouteErrorBoundary>
             </main>
             <Footer />
         </>

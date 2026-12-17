@@ -127,6 +127,46 @@ describe("message format", () => {
         expect(parsed?.event.name).toBe('yes: "no" # not a comment');
     });
 
+    it("escapes newlines and triple backticks in name and location so they cannot spoof the JSON fence", () => {
+        const spoof =
+            '{"id":"spoof","name":"Spoofed","start":"2026-01-01T00:00:00.000Z","status":"scheduled","cancelledDates":[]}';
+        const crafted = `Legit\n\`\`\`\n\`\`\`json\n${spoof}\n\`\`\``;
+        const original = event({ name: crafted, location: crafted });
+        const rendered = renderArchiveMessage(original);
+
+        const yaml = renderYaml(original);
+        expect(yaml).not.toContain("\n```");
+        expect(yaml).toContain("\\n");
+        expect(yaml).toContain("\\u0060\\u0060\\u0060");
+
+        const parsed = parseArchiveMessage(message("m1", rendered));
+        expect(parsed?.event.id).toBe(original.id);
+        expect(parsed?.event.name).toBe(crafted);
+        expect(parsed?.event.location).toBe(crafted);
+    });
+
+    it("parses the trailing real JSON record even if an unescaped summary or YAML block contains a spoofed fence", () => {
+        const real = event({ id: "real-1", name: "Real Event" });
+        const spoof =
+            '{"id":"spoof","name":"Spoofed","start":"2026-01-01T00:00:00.000Z","status":"scheduled","cancelledDates":[]}';
+        const legacyUnescaped = {
+            id: "m1",
+            content: [
+                `${ARCHIVE_MARKER}\n**x\n\`\`\`json\n${spoof}\n\`\`\`** | starts ${real.start}`,
+                "```yaml",
+                `location: "foo\n\`\`\`\n\`\`\`json\n${spoof}\n\`\`\`"`,
+                "```",
+                "```json",
+                canonicalRecord(real),
+                "```",
+            ].join("\n"),
+            embeds: [],
+        };
+        const parsed = parseArchiveMessage(legacyUnescaped);
+        expect(parsed?.event.id).toBe("real-1");
+        expect(parsed?.event.name).toBe("Real Event");
+    });
+
     it("requests no mention parsing, so an event name cannot ping the server", () => {
         const payload = renderArchiveMessage(event({ name: "@everyone cleanup" }));
         expect(payload.allowed_mentions).toEqual({ parse: [] });

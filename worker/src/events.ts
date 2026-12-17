@@ -64,14 +64,14 @@ export interface CalendarEvent {
     seriesStart?: string;
     /**
      * Discord voice/stage channel hosting the event, or null for a channel-less
-     * event. This is the field audience gating keys off: the channel's parent
-     * category encodes who is allowed to see the event (see `audience.ts`).
+     * event. This is the field audience gating keys off: the configured officer
+     * channel encodes who is allowed to see the event (see `audience.ts`).
      */
     channelId: string | null;
     /**
-     * Who may see this event. Derived from `channelId`'s category, NOT from
-     * Discord's `privacy_level` (which only ever means "guild members" and
-     * cannot express a role-scoped audience).
+     * Who may see this event. Derived from `channelId`, NOT from Discord's
+     * `privacy_level` (which only ever means "guild members" and cannot express
+     * a role-scoped audience).
      */
     audience: Audience;
     /**
@@ -252,10 +252,8 @@ export function toCalendarEvent(e: DiscordGuildScheduledEvent): CalendarEvent {
 /** Options for `normalizeEvents`. */
 export interface NormalizeOptions {
     /**
-     * Discord channels, used to resolve each event's category -> audience.
-     * Omitted by callers that only want the raw normalization (e.g. the
-     * `.ics` builder tests); an empty list means nothing can be classified as
-     * officer, so everything is public (see audience.ts).
+     * Optional Discord channels list (kept for caller compatibility; audience
+     * gating compares `channel_id` against `OFFICERS_CHANNEL_ID` directly).
      */
     channels?: DiscordChannel[];
     /**
@@ -273,7 +271,7 @@ export interface NormalizeOptions {
 
 /**
  * Normalize a raw Discord scheduled-events array and classify each event's
- * audience from its channel's parent category.
+ * audience from its channel.
  *
  * Classification lives here, not in the route handlers, so the JSON and `.ics`
  * consumers can never disagree about who may see an event -- and so the filter

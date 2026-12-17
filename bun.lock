@@ -13,7 +13,7 @@
         "react-icons": "latest",
         "react-leaflet": "latest",
         "react-router-dom": "latest",
-        "rrule": "^2.8.1",
+        "rrule": "latest",
       },
       "devDependencies": {
         "@biomejs/biome": "latest",

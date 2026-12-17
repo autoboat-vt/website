@@ -5,11 +5,12 @@
 # The site (autoboat.aoe.vt.edu) is served from Amazon S3 via VT's S4 service.
 # The S4 backing repo is `aoe_sites` (ssh://git@code.vt.edu/s4-hosting-sites/aoe/sailbot).
 # S4 syncs the contents of that repo's main branch to S3 automatically on push
-# — there is NO build step on the VT side. So we push the contents of `dist/`
+# -- there is NO build step on the VT side. So we push the contents of `dist/`
 # (built index.html + hashed assets/ + images/ + _redirects) as the root of
 # `aoe_sites:main`, and S3 picks it up within a few minutes.
 #
 # Strategy: fast-forward commit on top of existing main (NO force push).
+#   0. Run lint, typecheck, and unit tests (unless --skip-checks)
 #   1. Commit any uncommitted changes (prompts for message)
 #   2. Build the site with `bun run build` into dist/
 #   3. Deploy the Cloudflare Worker (`wrangler deploy` in worker/)
@@ -17,11 +18,11 @@
 #   5. Fetch the latest aoe_sites/main
 #   6. Create a worktree based on aoe_sites/main
 #   7. Remove all tracked files, copy in dist/ contents, commit
-#   8. Push (fast-forward — no force, no orphan branch)
+#   8. Push (fast-forward -- no force, no orphan branch)
 #
 # The site and the Worker are separate artifacts on separate hosts (VT S4/S3
 # and Cloudflare respectively), but this script ships both so a single command
-# leaves them consistent. Step 3 runs before either push — see the comment on
+# leaves them consistent. Step 3 runs before either push -- see the comment on
 # that step for why.
 #
 # This adds a regular commit on top of the remote main's history. The commit's
@@ -32,34 +33,40 @@
 # untracked files like node_modules/ don't get swept into the deploy commit.
 #
 # Usage:
-#   ./scripts/deploy.sh               # build + deploy site and Worker
+#   ./scripts/deploy.sh               # check, build + deploy site and Worker
 #   ./scripts/deploy.sh --skip-build  # deploy existing dist/ without rebuilding
 #   ./scripts/deploy.sh --skip-worker # site only; leave the Worker untouched
+#   ./scripts/deploy.sh --skip-checks # skip pre-deploy lint/typecheck/test gate
 #
 set -euo pipefail
 
 REMOTE="${AOE_REMOTE:-aoe_sites}"
 REMOTE_BRANCH="${AOE_BRANCH:-main}"
 WORKTREE_DIR="$(mktemp -d -t autoboat-deploy.XXXXXX)"
+ORIGIN_PUSH_LOG="$(mktemp -t autoboat-origin-push.XXXXXX)"
+REMOTE_PUSH_LOG="$(mktemp -t autoboat-remote-push.XXXXXX)"
 
 # --- Flags ------------------------------------------------------------------
 # Parsed in a loop rather than by positional index, so the flags work in any
 # order and an unrecognised one fails loudly instead of being ignored.
 SKIP_BUILD=false
 SKIP_WORKER=false
+SKIP_CHECKS=false
 for arg in "$@"; do
     case "$arg" in
     --skip-build) SKIP_BUILD=true ;;
     --skip-worker) SKIP_WORKER=true ;;
+    --skip-checks) SKIP_CHECKS=true ;;
     -h | --help)
-        echo "Usage: $0 [--skip-build] [--skip-worker]"
+        echo "Usage: $0 [--skip-build] [--skip-worker] [--skip-checks]"
         echo "  --skip-build   deploy the existing dist/ without rebuilding"
         echo "  --skip-worker  skip the Cloudflare Worker deploy"
+        echo "  --skip-checks  skip pre-deploy lint, typecheck, and test checks"
         exit 0
         ;;
     *)
         echo "ERROR: unknown option: $arg" >&2
-        echo "Usage: $0 [--skip-build] [--skip-worker]" >&2
+        echo "Usage: $0 [--skip-build] [--skip-worker] [--skip-checks]" >&2
         exit 2
         ;;
     esac
@@ -68,20 +75,40 @@ done
 cleanup() {
     local exit_code=$?
     set +e
+    if [[ -n "${SOURCE_ROOT:-}" && -d "${SOURCE_ROOT:-}" ]]; then
+        cd "$SOURCE_ROOT" 2>/dev/null || true
+    fi
     if [[ -d "$WORKTREE_DIR" ]]; then
         git worktree remove --force "$WORKTREE_DIR" 2>/dev/null
     fi
     rmdir "$WORKTREE_DIR" 2>/dev/null
+    rm -f "$ORIGIN_PUSH_LOG" "$REMOTE_PUSH_LOG"
     exit $exit_code
 }
 trap cleanup EXIT
 
-cd "$(git rev-parse --show-toplevel)"
+SOURCE_ROOT="$(git rev-parse --show-toplevel)"
+cd "$SOURCE_ROOT"
+
+# --- Step 0: Pre-deploy checks ----------------------------------------------
+if [[ "$SKIP_CHECKS" == true ]]; then
+    echo "==> Skipping pre-deploy checks (--skip-checks)"
+else
+    if [[ ! -d "$SOURCE_ROOT/worker/node_modules/@cloudflare/workers-types" ]]; then
+        echo "   Worker dependencies not installed; running 'bun install' in worker/"
+        (cd "$SOURCE_ROOT/worker" && bun install)
+    fi
+    echo "==> Running pre-deploy checks (lint, typecheck, test)"
+    bun run check
+    ./node_modules/.bin/tsc --noEmit
+    (cd "$SOURCE_ROOT/worker" && bun run check && ../node_modules/.bin/tsc --noEmit)
+    bun run test
+fi
 
 # --- Step 1: Commit any uncommitted changes ---------------------------------
 # Ask the user for a commit message and commit any staged/unstaged changes
 # before building. If there's nothing to commit, skip the prompt entirely.
-if ! git diff --quiet || ! git diff --cached --quiet; then
+if [[ -n "$(git status --porcelain)" ]]; then
     DEFAULT_MSG="Deploy $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "==> You have uncommitted changes:"
     git status -sb
@@ -89,12 +116,14 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
     # Use readline (`-e`) so arrow keys, Home/End, etc. work when editing the
     # commit message. Also bind the Delete key explicitly: some terminals send
     # `\e[3~` which readline doesn't bind to delete-char by default, causing it
-    # to insert a literal `~`. `bind` only works in interactive shells, so
-    # silence errors when the script runs non-interactively.
-    if [[ $- == *i* ]]; then
+    # to insert a literal `~`. Only run readline/bind when stdin is a TTY; in
+    # non-interactive stdin (e.g. `</dev/null`), fall back cleanly to $DEFAULT_MSG.
+    if [[ -t 0 ]]; then
         bind '"\e[3~": delete-char' 2>/dev/null || true
+        read -r -e -p "   Commit message [\"$DEFAULT_MSG\"]: " COMMIT_MSG || COMMIT_MSG=""
+    else
+        IFS= read -r COMMIT_MSG || COMMIT_MSG=""
     fi
-    read -r -e -p "   Commit message [\"$DEFAULT_MSG\"]: " COMMIT_MSG
     COMMIT_MSG="${COMMIT_MSG:-$DEFAULT_MSG}"
     git add -A
     git commit -m "$COMMIT_MSG"
@@ -120,7 +149,6 @@ if [[ -z "$(ls -A dist)" ]]; then
 fi
 
 SOURCE_COMMIT="$(git rev-parse HEAD)"
-SOURCE_ROOT="$(git rev-parse --show-toplevel)"
 
 # --- Step 3: Deploy the Cloudflare Worker -----------------------------------
 # The site and the Worker are separate artifacts on separate hosts: the site
@@ -183,10 +211,13 @@ fi
 ORIGIN_REMOTE="${ORIGIN_REMOTE:-origin}"
 ORIGIN_BRANCH="${ORIGIN_BRANCH:-main}"
 echo "==> Pushing source to $ORIGIN_REMOTE/$ORIGIN_BRANCH"
-if ! git push "$ORIGIN_REMOTE" "HEAD:$ORIGIN_BRANCH" 2>/tmp/origin-push.log; then
+if ! git push "$ORIGIN_REMOTE" "HEAD:$ORIGIN_BRANCH" 2>"$ORIGIN_PUSH_LOG"; then
     echo "ERROR: Push to $ORIGIN_REMOTE/$ORIGIN_BRANCH failed:" >&2
     echo "The remote may have new commits. Pull/rebase and retry." >&2
-    cat /tmp/origin-push.log >&2
+    if [[ "$SKIP_WORKER" != true ]]; then
+        echo "NOTE: The Cloudflare Worker was already deployed in Step 3." >&2
+    fi
+    cat "$ORIGIN_PUSH_LOG" >&2
     exit 1
 fi
 echo "   Source pushed: $(git rev-parse --short HEAD)"
@@ -207,15 +238,15 @@ echo "==> Replacing worktree contents with dist/"
 # Remove all tracked files from the index and working tree
 git rm -rf --quiet . 2>/dev/null || true
 # Copy in the built files (tar is portable across macOS and Linux)
-tar -C "$SOURCE_ROOT/dist" -cf - . | tar -xf -
+tar -C "$SOURCE_ROOT/dist" --exclude='.DS_Store' -cf - . | tar -xf -
 
 git add -A
 
 # If the built files are byte-identical to what's already on the remote,
-# there's nothing to commit — exit early with a clear message.
+# there's nothing to commit -- exit early with a clear message.
 if git diff --cached --quiet; then
     echo
-    echo "   No SITE changes to deploy — dist/ is identical to $REMOTE/$REMOTE_BRANCH."
+    echo "   No SITE changes to deploy -- dist/ is identical to $REMOTE/$REMOTE_BRANCH."
     if [[ "$SKIP_WORKER" == true ]]; then
         echo "   The Worker was skipped too (--skip-worker)."
     else
@@ -236,11 +267,11 @@ git --no-pager ls-tree --name-only HEAD
 
 # --- Step 8: Push (fast-forward, NO force) ----------------------------------
 echo "==> Pushing to $REMOTE/$REMOTE_BRANCH (fast-forward, no force)"
-if ! git push "$REMOTE" "HEAD:$REMOTE_BRANCH" 2>/tmp/push-err.log; then
+if ! git push "$REMOTE" "HEAD:$REMOTE_BRANCH" 2>"$REMOTE_PUSH_LOG"; then
     echo "ERROR: Push to $REMOTE/$REMOTE_BRANCH failed:" >&2
     echo "The remote main may have new commits since we fetched." >&2
     echo "Re-run this script to retry with the latest remote state." >&2
-    cat /tmp/push-err.log >&2
+    cat "$REMOTE_PUSH_LOG" >&2
     exit 1
 fi
 

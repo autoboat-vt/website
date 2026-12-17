@@ -7,10 +7,10 @@
  * deliberate confirmation rather than a single stray click.
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import EventModal from "../../components/EventModal";
 import type { CalendarEvent, ExpandedOccurrence } from "../../lib/discord";
-import { MANAGE_URL } from "../../lib/eventManage";
+import { clearSession, MANAGE_URL } from "../../lib/eventManage";
 
 const SESSION_KEY = "autoboat.calendar.session";
 const MANAGE = MANAGE_URL;
@@ -234,5 +234,23 @@ describe("officer delete control", () => {
         rerender(<EventModal occurrence={makeOccurrence({ id: "1340000000000000002" })} onClose={() => {}} />);
         expect(screen.queryByText(/cannot be undone/i)).not.toBeInTheDocument();
         expect(screen.getByRole("button", { name: /delete event/i })).toBeInTheDocument();
+    });
+
+    it("updates delete availability when the session changes", async () => {
+        render(<EventModal occurrence={makeOccurrence()} onClose={() => {}} />);
+        expect(screen.queryByRole("button", { name: /delete event/i })).not.toBeInTheDocument();
+
+        seedSession();
+        fireEvent(document, new CustomEvent("autoboat:session-change"));
+        await waitFor(() => {
+            expect(screen.getByRole("button", { name: /delete event/i })).toBeInTheDocument();
+        });
+
+        act(() => {
+            clearSession();
+        });
+        await waitFor(() => {
+            expect(screen.queryByRole("button", { name: /delete event/i })).not.toBeInTheDocument();
+        });
     });
 });

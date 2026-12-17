@@ -158,4 +158,33 @@ describe("completeLoginFromUrl", () => {
         expect(fetchMock).not.toHaveBeenCalled();
         expect(replaceState).toHaveBeenCalledWith("/gallery/");
     });
+
+    it("dedupes concurrent StrictMode calls even after replaceState clears the query", async () => {
+        const fetchMock = mockFetch({
+            ok: true,
+            status: 200,
+            body: { token: "tok", name: "Officer", expiresIn: 7200 },
+        });
+        let currentSearch = "?code=strict-code&state=xyz";
+        const loc = {
+            get search() {
+                return currentSearch;
+            },
+            pathname: "/gallery/",
+            hash: "",
+        };
+        const mutatingReplace = jest.fn((nextUrl: string) => {
+            const q = nextUrl.indexOf("?");
+            currentSearch = q >= 0 ? nextUrl.slice(q) : "";
+        });
+
+        const [first, second] = await Promise.all([
+            completeLoginFromUrl(loc, mutatingReplace),
+            completeLoginFromUrl(loc, mutatingReplace),
+        ]);
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(first.kind).toBe("success");
+        expect(second).toEqual(first);
+    });
 });
