@@ -45,7 +45,15 @@ const OUT_FILE = join(WEBSITE_ROOT, "src", "lib", "docsPaths.json");
 const DEFAULT_DOCS_ROOT = resolve(WEBSITE_ROOT, "..", "documentation");
 
 const docsRootArgIndex = process.argv.indexOf("--docs-root");
-const DOCS_ROOT = docsRootArgIndex === -1 ? DEFAULT_DOCS_ROOT : resolve(process.argv[docsRootArgIndex + 1] ?? "");
+let DOCS_ROOT = DEFAULT_DOCS_ROOT;
+if (docsRootArgIndex !== -1) {
+    const rawDocsRoot = process.argv[docsRootArgIndex + 1];
+    if (!rawDocsRoot || rawDocsRoot.startsWith("-")) {
+        console.error("error: --docs-root requires a path value");
+        process.exit(1);
+    }
+    DOCS_ROOT = resolve(rawDocsRoot);
+}
 const DOCS_DIR = join(DOCS_ROOT, "docs");
 
 /**

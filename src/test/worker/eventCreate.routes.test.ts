@@ -710,6 +710,41 @@ describe("POST /manage/events -- creation", () => {
         expect(stored.events.map((e) => e.id).sort()).toEqual(["evt-1", "old-1"]);
     });
 
+    it("preserves messageIds and messageIdsChannelId across create and honors RETENTION_DAYS", async () => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
+        let putOptions: unknown;
+        const baseKv = makeKv({
+            "events:v2": {
+                fetchedAt: Date.now(),
+                events: [],
+                messageIds: { "old-1": "msg-old-1" },
+                messageIdsChannelId: "1577180088313839707",
+            },
+        });
+        const kv = {
+            ...baseKv,
+            async put(key: string, value: string, options?: unknown) {
+                putOptions = options;
+                return baseKv.put(key, value);
+            },
+        };
+        await call("/manage/events", "POST", {
+            body: validBody,
+            token,
+            kv,
+            env: { RETENTION_DAYS: "30" },
+        });
+
+        const stored = kv.writes["events:v2"] as {
+            messageIds?: Record<string, string>;
+            messageIdsChannelId?: string;
+        };
+        expect(stored.messageIds).toEqual({ "old-1": "msg-old-1" });
+        expect(stored.messageIdsChannelId).toBe("1577180088313839707");
+        expect(putOptions).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
+    });
+
     it("400s an invalid payload without calling Discord", async () => {
         const token = await officerToken();
         const calls = stubDiscord([
@@ -748,6 +783,13 @@ describe("POST /manage/events -- creation", () => {
             throw new Error("network down");
         }) as unknown as typeof fetch;
         expect((await call("/manage/events", "POST", { body: validBody, token })).res.status).toBe(502);
+    });
+
+    it.each([500, 503, 504])("maps a Discord %i response to 502", async (upstreamStatus) => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: upstreamStatus, body: { message: "upstream" } } }]);
+        const { res } = await call("/manage/events", "POST", { body: validBody, token });
+        expect(res.status).toBe(502);
     });
 
     it("does not fail the request when the warm KV write fails", async () => {
@@ -955,6 +997,46 @@ describe("DELETE /manage/events/{id} -- deletion", () => {
             throw new Error("network down");
         }) as unknown as typeof fetch;
         expect((await call(`/manage/events/${EVENT_ID}`, "DELETE", { token })).res.status).toBe(502);
+    });
+
+    it.each([500, 503, 504])("502s when Discord returns %i", async (upstreamStatus) => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: upstreamStatus, body: { message: "upstream" } } }]);
+        expect((await call(`/manage/events/${EVENT_ID}`, "DELETE", { token })).res.status).toBe(502);
+    });
+
+    it("preserves messageIds and messageIdsChannelId across delete and honors RETENTION_DAYS", async () => {
+        const token = await officerToken();
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
+        let putOptions: unknown;
+        const baseKv = makeKv({
+            "events:v2": {
+                fetchedAt: Date.now(),
+                events: [archived(EVENT_ID), archived("1340000000000000002")],
+                messageIds: { [EVENT_ID]: "msg-del", "1340000000000000002": "msg-keep" },
+                messageIdsChannelId: "1577180088313839707",
+            },
+        });
+        const kv = {
+            ...baseKv,
+            async put(key: string, value: string, options?: unknown) {
+                putOptions = options;
+                return baseKv.put(key, value);
+            },
+        };
+        await call(`/manage/events/${EVENT_ID}`, "DELETE", {
+            token,
+            kv,
+            env: { RETENTION_DAYS: "30" },
+        });
+
+        const stored = kv.writes["events:v2"] as {
+            messageIds?: Record<string, string>;
+            messageIdsChannelId?: string;
+        };
+        expect(stored.messageIds).toEqual({ [EVENT_ID]: "msg-del", "1340000000000000002": "msg-keep" });
+        expect(stored.messageIdsChannelId).toBe("1577180088313839707");
+        expect(putOptions).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
     });
 
     it("does not fail the request when the archive write fails", async () => {

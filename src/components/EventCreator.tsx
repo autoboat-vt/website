@@ -8,6 +8,7 @@ import {
     loadSession,
     ManageError,
     type ManageSession,
+    subscribeSession,
 } from "../lib/eventManage";
 import { completeLoginFromUrl } from "../lib/loginRedirect";
 import { announceDropdownOpen, useCloseOnOtherDropdownOpen } from "./calendarDropdown";
@@ -173,6 +174,8 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
 
     const isExternal = noChannel;
 
+    useEffect(() => subscribeSession(() => setSession(loadSession())), []);
+
     /**
      * Finish a login if Discord just redirected back with `?code=`.
      *
@@ -183,32 +186,28 @@ export default function EventCreator({ onCreated }: EventCreatorProps) {
      */
     useEffect(() => {
         const controller = new AbortController();
-        completeLoginFromUrl()
-            .then((result) => {
-                if (controller.signal.aborted) return;
-                switch (result.kind) {
-                    case "success":
-                        setSession(result.session);
-                        setDenied(null);
-                        setOpen(true);
-                        break;
-                    case "denied":
-                        setDenied(result.error);
-                        setOpen(true);
-                        setError(null);
-                        break;
-                    case "failed":
-                        setError(result.message);
-                        setOpen(true);
-                        break;
-                    default:
-                        // No redirect in the URL: nothing to do.
-                        break;
-                }
-            })
-            .finally(() => {
-                if (!controller.signal.aborted) setBusy(false);
-            });
+        completeLoginFromUrl().then((result) => {
+            if (controller.signal.aborted) return;
+            switch (result.kind) {
+                case "success":
+                    setSession(result.session);
+                    setDenied(null);
+                    setOpen(true);
+                    break;
+                case "denied":
+                    setDenied(result.error);
+                    setOpen(true);
+                    setError(null);
+                    break;
+                case "failed":
+                    setError(result.message);
+                    setOpen(true);
+                    break;
+                default:
+                    // No redirect in the URL: nothing to do.
+                    break;
+            }
+        });
         return () => controller.abort();
     }, []);
 

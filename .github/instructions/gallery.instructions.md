@@ -269,15 +269,9 @@ WARNING: **Native HTML5 drag does not fire on touch devices** (`dragstart` never
 
 WARNING: **A drag is usually followed by a `click`, which would pop the lightbox for the photo just moved.** `dragEnd` clears the drag state BEFORE that click runs, so an `if (dragKey) return` guard is dead code -- it passes in a test that fires `click` by hand but not in a real browser. The guard is a timestamp (`lastDragEndRef`, 250ms window). A ref, not state: it would otherwise re-render the grid on every drag for a value only the click handler reads. `Gallery.test.tsx` pins it.
 
-WARNING: **Only DRIVE tiles are draggable, and only when a session exists.** A curated photo is part of the site's design and has no server-side position, so marking it draggable would promise a move the save cannot honour -- `reorderTo` also refuses a drop onto one. A visitor's tiles get `draggable="false"`, because a tile that lifts on drag and snaps back reads as broken.
+WARNING: **Tiles are draggable only when a session exists.** A visitor's tiles get `draggable="false"`, because a tile that lifts on drag and snaps back reads as broken.
 
-NOTE: The drop is OPTIMISTIC. `pendingOrder` holds the reordered id list so the grid does not snap back while the refetch is in flight, and it is cleared whenever a fresh manifest arrives so the page converges on the server's answer. A failed save clears it and reports the error -- showing a saved-looking arrangement that was not stored is worse than a jump.
-
-The order itself lives on its own KV key (`gallery:order:v1`), exactly like the
-hidden set, and `syncGallery` must load it and pass it to `buildManifest`. The
-manifest is rebuilt from Drive on every cron run, so an order stored only there
-reverts to newest-first within five minutes. `galleryOrderSync.test.ts` pins
-that wiring.
+NOTE: The drop is OPTIMISTIC. `pendingOrder` holds the reordered key list so the grid does not snap back while the refetch is in flight, and it is cleared whenever a fresh manifest arrives so the page converges on the server's answer. A failed save clears it and reports the error -- showing a saved-looking arrangement that was not stored is worse than a jump.
 
 WARNING: **The order lives on its OWN KV key (`gallery:order:v1`)**, exactly like the hidden set, and `syncGallery` must load it and pass it to `buildManifest`. The manifest is rebuilt from Drive on every cron run, so an order stored only there reverts to newest-first within five minutes. `galleryOrderSync.test.ts` pins that wiring.
 
@@ -289,13 +283,11 @@ WARNING: **`sortEntriesByOrder` builds a `Map` of ranks rather than calling `ind
 
 NOTE: Each move costs two KV writes (the order, then the manifest) on an officer-initiated path. The read path's one-write-per-miss budget is untouched.
 
-NOTE: The list is buttons, not drag-and-drop: a drag handle is unusable by keyboard and invisible to a screen reader, and it fights page scrolling on a phone. Each button's `aria-label` names the photo (`Move <name> earlier`) because "Move up" alone is meaningless out of context.
+NOTE: Hidden photos are excluded from the public grid and cannot be reordered while hidden. A restored photo lands at the end of the custom order unless its key was already saved in `gallery:order:v1`.
 
-NOTE: Hidden photos are excluded from the reorder list -- arranging a position for one would be invisible work. A restored photo lands at the end of the custom order.
+NOTE: The drop indicator (`.gallery-tile--drop-target`) uses `outline` + `outline-offset: -3px` (plus a translucent `::after` wash), not a border, so showing and hiding it cannot change a tile's box and shift the grid mid-drag. The dragged tile (`.gallery-tile--dragging`) is dimmed (`opacity: 0.4`, not removed) for the same reason.
 
-NOTE: The drop indicator is an `inset box-shadow`, not a border, so showing and hiding it cannot change a row's height and shift the list mid-drag. The dragged row is dimmed (not removed) for the same reason.
-
-WARNING: **`onDragOver` must call `preventDefault()`**, or the row is not a valid drop target and `drop` never fires. It also guards its `setState` on the hovered index changing -- `dragover` fires continuously and an unguarded setState re-renders the list on every pointer move.
+WARNING: **`onDragOver` must call `preventDefault()`**, or the tile is not a valid drop target and `drop` never fires. It also guards its `setState` on `overKey !== photo.key` -- `dragover` fires continuously and an unguarded `setOverKey` re-renders the grid on every pointer move.
 
 ## The committed gallery folder is gone
 

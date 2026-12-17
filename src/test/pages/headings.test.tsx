@@ -6,6 +6,9 @@ import Calendar from "../../pages/Calendar";
 import Fleet from "../../pages/Fleet";
 import Gallery from "../../pages/Gallery";
 import Home from "../../pages/Home";
+import LiveMap from "../../pages/LiveMap";
+import Metrics from "../../pages/Metrics";
+import Officers from "../../pages/Officers";
 import OtherPages from "../../pages/OtherPages";
 import OurTeam from "../../pages/OurTeam";
 import Sponsors from "../../pages/Sponsors";
@@ -28,6 +31,19 @@ function renderPage(ui: React.ReactElement) {
     return render(<MemoryRouter>{ui}</MemoryRouter>);
 }
 
+const realFetch = global.fetch;
+
+beforeEach(() => {
+    // Keep mount-time fetchers in loading state so headings tests never emit
+    // out-of-act async state updates.
+    global.fetch = jest.fn(() => new Promise(() => {})) as unknown as typeof fetch;
+});
+
+afterEach(() => {
+    global.fetch = realFetch;
+    jest.restoreAllMocks();
+});
+
 describe("one h1 per page", () => {
     const PAGES: Array<[string, React.ReactElement]> = [
         ["Home", <Home />],
@@ -37,6 +53,9 @@ describe("one h1 per page", () => {
         ["OtherPages", <OtherPages />],
         ["Gallery", <Gallery />],
         ["Calendar", <Calendar />],
+        ["LiveMap", <LiveMap />],
+        ["Metrics", <Metrics />],
+        ["Officers", <Officers />],
     ];
 
     it.each(PAGES)("%s renders exactly one h1", (_name, element) => {
@@ -90,6 +109,8 @@ describe("heading sources stay in sync with page titles", () => {
         ["Gallery.tsx", "Gallery"],
         ["OtherPages.tsx", "Other Pages"],
         ["Officers.tsx", "Officers Calendar"],
+        ["LiveMap.tsx", "Live Map"],
+        ["Metrics.tsx", "Server Metrics"],
     ];
 
     it.each(EXPECTED)("%s contains its h1 text", (file, text) => {

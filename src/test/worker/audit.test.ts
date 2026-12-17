@@ -10,6 +10,7 @@
  */
 
 import {
+    compareSnowflakes,
     GUILD_SCHEDULED_EVENT_DELETE,
     newestSnowflake,
     pageReachedWatermark,
@@ -159,5 +160,17 @@ describe("audit pagination", () => {
 
     it("keeps the previous watermark when the page is older than it", () => {
         expect(newestSnowflake(["900000000000000001"], "900000000000000900")).toBe("900000000000000001");
+    });
+
+    it("preserves BigInt precision for 19-digit snowflakes differing by 1", () => {
+        // Above Number.MAX_SAFE_INTEGER, Number("1577180088313839701") === Number("1577180088313839702").
+        const older = "1577180088313839701";
+        const newer = "1577180088313839702";
+        expect(pageReachedWatermark([newer], older)).toBe(false);
+        expect(pageReachedWatermark([older], newer)).toBe(true);
+        expect(newestSnowflake([older, newer], null)).toBe(newer);
+        expect(compareSnowflakes(older, newer)).toBe(-1);
+        expect(compareSnowflakes(newer, older)).toBe(1);
+        expect(compareSnowflakes(older, older)).toBe(0);
     });
 });

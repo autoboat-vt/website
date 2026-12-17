@@ -91,13 +91,14 @@ describe("GalleryUpload", () => {
         expect(screen.queryByRole("button", { name: /choose a photo/i })).not.toBeInTheDocument();
     });
 
-    it("offers upload controls once signed in", () => {
+    it("offers upload controls once signed in", async () => {
         signIn();
         mockApi();
         openPanel();
 
         expect(screen.getByRole("button", { name: /choose a photo/i })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: /sign out/i })).toBeInTheDocument();
+        await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
     });
 
     it("does not open the panel after a successful sign-in", async () => {
@@ -116,9 +117,10 @@ describe("GalleryUpload", () => {
         expect(globalThis.localStorage.getItem(SESSION_KEY)).not.toBeNull();
     });
 
-    it("opens the panel when a sign-in is refused", async () => {
+    it("opens the panel without a re-login button when role is missing", async () => {
         // A refusal has nowhere else to render; silently collapsing would look
-        // like the login did nothing at all.
+        // like the login did nothing at all. Missing-role cannot be fixed by
+        // signing in again, so no sign-in button is offered.
         arriveFromDiscord();
         mockApi({
             login: { ok: false, body: { error: "Not an officer", reason: "missing-role", member: true } },
@@ -127,9 +129,27 @@ describe("GalleryUpload", () => {
         render(<GalleryUpload />);
 
         expect(await screen.findByText(/^not allowed$/i)).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /sign in/i })).not.toBeInTheDocument();
+        expect(screen.queryByText(/sign in with discord to continue/i)).not.toBeInTheDocument();
     });
 
-    it("does not offer reordering in the panel any more", () => {
+    it("offers switching accounts when refused as not-a-member", async () => {
+        arriveFromDiscord();
+        mockApi({
+            login: {
+                ok: false,
+                body: { error: "Not a member", reason: "not-a-member", member: false, account: "ada.personal" },
+            },
+        });
+
+        render(<GalleryUpload />);
+
+        expect(await screen.findByText(/^not allowed$/i)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /sign in with a different account/i })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /^sign in with discord$/i })).not.toBeInTheDocument();
+    });
+
+    it("does not offer reordering in the panel any more", async () => {
         // Reordering moved onto the grid. Leaving a second control here would be
         // two places to do one thing.
         signIn();
@@ -137,6 +157,7 @@ describe("GalleryUpload", () => {
         openPanel();
 
         expect(screen.queryByRole("heading", { name: /photo order/i })).not.toBeInTheDocument();
+        await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
     });
 
     it("rejects an oversized file before uploading it", async () => {

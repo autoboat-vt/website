@@ -154,10 +154,18 @@ describe("compact state (the callback URL length limit)", () => {
         expect(await verifyOAuthStatePayload(SECRET, state)).toEqual({ ok: false });
     });
 
-    it("refuses a redirect URI that cannot fit a callback", () => {
+    it("refuses a redirect URI that cannot fit a callback", async () => {
         // The real origins fit with room to spare.
         expect(redirectUriFitsCallbackLimit(CALENDAR)).toBe(true);
         expect(redirectUriFitsCallbackLimit(GALLERY)).toBe(true);
+        // Verify the state allowance accurately rejects URIs that would exceed
+        // MAX_CALLBACK_URL_LENGTH with a real state (~118 chars), 64-char code, and &iss=.
+        const realState = await createOAuthState(SECRET, new Date(), "/calendar/");
+        const tooLongForRealState = "https://autoboat.aoe.vt.edu/some/longer/subpath/here/";
+        const actualLength =
+            `${tooLongForRealState}?code=${"x".repeat(64)}&state=${realState}&iss=https%3A%2F%2Fdiscord.com`.length;
+        expect(actualLength).toBeGreaterThan(MAX_CALLBACK_URL_LENGTH);
+        expect(redirectUriFitsCallbackLimit(tooLongForRealState)).toBe(false);
         // A pathologically long one must be refused rather than used.
         expect(redirectUriFitsCallbackLimit(`https://autoboat.aoe.vt.edu/${"a".repeat(300)}/`)).toBe(false);
     });

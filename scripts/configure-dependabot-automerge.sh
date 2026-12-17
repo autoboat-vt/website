@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+
 # Configure Dependabot auto-merge prerequisites for autoboat-vt/website.
 #
 # What this does:

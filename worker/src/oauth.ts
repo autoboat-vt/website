@@ -271,9 +271,10 @@ export function returnPathFromCode(code: unknown): string {
  */
 export function redirectUriFitsCallbackLimit(redirectUri: string): boolean {
     const CODE_ALLOWANCE = 64;
+    const STATE_ALLOWANCE = 120;
     const ISSUER = "&iss=https%3A%2F%2Fdiscord.com";
-    // "?code=" + code + "&state=" + a ~48-char state.
-    const overhead = 6 + CODE_ALLOWANCE + 7 + 48 + ISSUER.length;
+    // "?code=" + code + "&state=" + state (~115-118 chars) + "&iss=..."
+    const overhead = 6 + CODE_ALLOWANCE + 7 + STATE_ALLOWANCE + ISSUER.length;
     return redirectUri.length + overhead <= MAX_CALLBACK_URL_LENGTH;
 }
 

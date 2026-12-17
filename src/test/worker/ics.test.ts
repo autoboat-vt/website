@@ -208,6 +208,38 @@ describe("buildCalendar", () => {
         expect(lines).toContain("SUMMARY:Bad rule");
     });
 
+    it("rejects an RRULE containing CR/LF so it cannot inject properties", () => {
+        const lines = unfold(
+            build([
+                sampleEvent({
+                    id: "injectrule",
+                    name: "Injected",
+                    start: "2026-10-01T19:00:00.000Z",
+                    isRecurring: true,
+                    recurrenceRule: "FREQ=WEEKLY\r\nSUMMARY:Spoofed",
+                }),
+            ]),
+        );
+        expect(lines.some((l) => l.startsWith("RRULE"))).toBe(false);
+        expect(lines).not.toContain("SUMMARY:Spoofed");
+    });
+
+    it("strips CR/LF from non-TEXT properties and falls back for unknown status", () => {
+        const lines = unfold(
+            build([
+                sampleEvent({
+                    id: "123\r\nX-INJECTED:yes",
+                    name: "Safe",
+                    start: "2026-10-01T19:00:00.000Z",
+                    status: "unknown" as IcsEvent["status"],
+                }),
+            ]),
+        );
+        expect(lines.some((l) => l.startsWith("X-INJECTED"))).toBe(false);
+        expect(lines).toContain("UID:discord-123X-INJECTED:yes@autoboat.aoe.vt.edu");
+        expect(lines).toContain("STATUS:CONFIRMED");
+    });
+
     it("skips events with unparseable dates without breaking the feed", () => {
         const lines = unfold(
             build([

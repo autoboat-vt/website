@@ -91,7 +91,7 @@ export function fitWithin(
  */
 export async function toWebp(file: File, quality: number = WEBP_QUALITY): Promise<ConversionResult> {
     // Already WebP: nothing to do, and re-encoding would only lose quality.
-    if (file.type === "image/webp") return { file, converted: true };
+    if (file.type.toLowerCase() === "image/webp") return { file, converted: true };
 
     if (!canConvert()) return { file, converted: false, reason: "no canvas support" };
 

@@ -255,6 +255,9 @@ function isCalendarEvent(value: unknown): value is CalendarEvent {
         typeof e.name === "string" &&
         typeof e.start === "string" &&
         (e.end === null || typeof e.end === "string") &&
+        (e.location === null || e.location === undefined || typeof e.location === "string") &&
+        (e.description === null || e.description === undefined || typeof e.description === "string") &&
+        (e.stopOn === undefined || e.stopOn === null || typeof e.stopOn === "string") &&
         typeof e.status === "string" &&
         typeof e.isRecurring === "boolean" &&
         (e.recurrenceRule === null || (typeof e.recurrenceRule === "string" && /^FREQ=/i.test(e.recurrenceRule))) &&
@@ -573,7 +576,10 @@ export function describeRecurrence(event: CalendarEvent): string | null {
     // malformed rule as "Every year" instead of admitting we don't know.
     if (!/^FREQ=/i.test(event.recurrenceRule)) return null;
     try {
-        const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart: new Date(event.start) });
+        const baseStart = new Date(event.start);
+        const seriesStart = event.seriesStart ? new Date(event.seriesStart) : null;
+        const dtstart = seriesStart !== null && !Number.isNaN(seriesStart.getTime()) ? seriesStart : baseStart;
+        const rule = rrulestr(`RRULE:${event.recurrenceRule}`, { dtstart });
         const text = rule
             .toText()
             .trim()

@@ -24,10 +24,16 @@ export type UrlString = string & { readonly __brand: "UrlString" };
  */
 export function url(s: string): UrlString {
     if (s.startsWith("/")) {
+        if (s.startsWith("//")) {
+            throw new TypeError(`Protocol-relative URLs are not allowed: ${s}`);
+        }
         // Route-relative path — validate against current origin
         new URL(s, globalThis.location?.origin ?? "http://localhost");
     } else {
-        new URL(s);
+        const parsed = new URL(s);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:" && parsed.protocol !== "mailto:") {
+            throw new TypeError(`Unsupported URL scheme: ${parsed.protocol}`);
+        }
     }
     return s as UrlString;
 }
@@ -77,6 +83,18 @@ export default function Hyperlink({ href, children, hash, className, space = "no
                 <Link to={to} className={linkClass}>
                     {children}
                 </Link>
+                {padAfter}
+            </>
+        );
+    }
+
+    if (href.toLowerCase().startsWith("mailto:")) {
+        return (
+            <>
+                {padBefore}
+                <a href={href} className={linkClass}>
+                    {children}
+                </a>
                 {padAfter}
             </>
         );

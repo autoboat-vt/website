@@ -481,7 +481,7 @@ export async function reconcileArchiveChannel(options: {
     // A message id recorded when Discord confirmed a create is hard evidence
     // that the message exists. So when ids are known, they seed the `existing`
     // set: an event whose id is present counts as archived and is NOT re-posted.
-    const knownIds = options.knownMessageIds ?? {};
+    const knownIds = { ...(options.knownMessageIds ?? {}) };
     const existing = new Map(read.archived.map((entry) => [entry.event.id, entry]));
     let usedKnownIds = false;
     // Ids whose message holds NO readable record.
@@ -528,20 +528,31 @@ export async function reconcileArchiveChannel(options: {
     }
     if (options.repairUnreadable === false) unreadable.length = 0;
     const existingEntries = [...existing.values()];
+    // If the channel read came back empty while recorded message ids exist, the
+    // read cannot prove absence (e.g. missing READ_MESSAGE_HISTORY or a Discord
+    // hiccup). Compute desired from the cache, keep absence tracking untouched,
+    // and refuse to delete messages on that blind read.
+    const emptyUnreadable = read.archived.length === 0 && usedKnownIds;
+    const authoritativeStored = emptyUnreadable ? options.cached : stored;
+
     // The second deletion signal, computed over the AUTHORITATIVE set (the
     // channel), not the cache. An event that vanished before it started cannot
     // have completed, so once two reads agree it must have been removed -- and
     // unlike the audit log, this never expires.
-    const vanished = confirmedVanished(stored, options.live, options.missingSince ?? null, options.now);
+    const vanished = emptyUnreadable
+        ? new Set<string>()
+        : confirmedVanished(authoritativeStored, options.live, options.missingSince ?? null, options.now);
     const desired = mergeArchive(
-        stored,
+        authoritativeStored,
         options.live,
         options.now,
         options.retentionMs ?? KEEP_FOREVER_MS,
         options.deletedIds,
         vanished,
     );
-    const nextMissing = nextMissingSince(stored, options.live, options.missingSince ?? null, options.now);
+    const nextMissing = emptyUnreadable
+        ? { ...(options.missingSince ?? {}) }
+        : nextMissingSince(authoritativeStored, options.live, options.missingSince ?? null, options.now);
 
     // Repair: remove messages that hold no readable record BEFORE the diff runs,
     // so the events they belonged to look unarchived and are posted again in the
@@ -561,7 +572,9 @@ export async function reconcileArchiveChannel(options: {
         }
     }
 
-    const result = await applyArchiveDiff(options.token, options.channelId, desired, existingEntries);
+    const result = await applyArchiveDiff(options.token, options.channelId, desired, existingEntries, {
+        allowDeletes: !emptyUnreadable,
+    });
     // Carry forward ids for events the diff did not touch (unchanged, or posted
     // and confirmed here). Anything absent means "not known to be archived".
     const messageIds: Record<string, string> = {};

@@ -25,6 +25,9 @@ export type LoginCompletion =
     | { kind: "denied"; error: ManageError }
     | { kind: "failed"; message: string };
 
+const inFlightByCode = new Map<string, Promise<LoginCompletion>>();
+const inFlightByPath = new Map<string, Promise<LoginCompletion>>();
+
 /**
  * Read `?code=`/`?state=` from the current URL and, if present, complete the
  * login.
@@ -34,6 +37,11 @@ export type LoginCompletion =
  * bar invites a refresh to replay a spent code -- which fails with a confusing
  * message that looks like the login itself is broken. Clearing first also
  * means the URL is already clean if the exchange throws.
+ *
+ * Concurrent calls for the same `code` (or a React StrictMode remount on the
+ * same pathname while the exchange is still in flight after `replaceState`
+ * stripped `?code=`) share one in-flight promise so the single-use code is
+ * never dropped or exchanged twice.
  *
  * `search`/`pathname`/`history` are read from `globalThis.location`, or passed
  * in for tests (jsdom's `location` cannot be assigned).
@@ -59,8 +67,13 @@ export async function completeLoginFromUrl(
             replaceState(`${location.pathname}${params.toString() ? `?${params}` : ""}${location.hash}`);
             return { kind: "failed", message: "Discord sign-in was cancelled." };
         }
+        const active = inFlightByPath.get(location.pathname);
+        if (active) return active;
         return { kind: "none" };
     }
+
+    const existing = inFlightByCode.get(code);
+    if (existing) return existing;
 
     // Clear the code from the address bar immediately -- see the note above.
     params.delete("code");
@@ -68,19 +81,29 @@ export async function completeLoginFromUrl(
     params.delete("iss");
     replaceState(`${location.pathname}${params.toString() ? `?${params}` : ""}${location.hash}`);
 
-    try {
-        const session = await completeLogin(code, state);
-        return { kind: "success", session };
-    } catch (err) {
-        if (err instanceof ManageError && err.remedy !== null) {
-            // A refusal is an EXPLAINED state (wrong account, or no officer
-            // role), not a terse error line, so it is reported separately and
-            // the caller renders it with its remedy.
-            return { kind: "denied", error: err };
-        }
-        return {
-            kind: "failed",
-            message: err instanceof ManageError ? err.message : "Login failed. Please try again.",
-        };
-    }
+    const pathKey = location.pathname;
+    const promise: Promise<LoginCompletion> = completeLogin(code, state)
+        .then(
+            (session): LoginCompletion => ({ kind: "success", session }),
+            (err: unknown): LoginCompletion => {
+                if (err instanceof ManageError && err.remedy !== null) {
+                    // A refusal is an EXPLAINED state (wrong account, or no officer
+                    // role), not a terse error line, so it is reported separately and
+                    // the caller renders it with its remedy.
+                    return { kind: "denied", error: err };
+                }
+                return {
+                    kind: "failed",
+                    message: err instanceof ManageError ? err.message : "Login failed. Please try again.",
+                };
+            },
+        )
+        .finally(() => {
+            if (inFlightByCode.get(code) === promise) inFlightByCode.delete(code);
+            if (inFlightByPath.get(pathKey) === promise) inFlightByPath.delete(pathKey);
+        });
+
+    inFlightByCode.set(code, promise);
+    inFlightByPath.set(pathKey, promise);
+    return promise;
 }

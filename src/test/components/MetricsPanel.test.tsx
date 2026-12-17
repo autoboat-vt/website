@@ -13,7 +13,7 @@
  *     decimal place is a regression, not a tidy-up.
  */
 
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import MetricsPanel from "../../components/MetricsPanel";
 import type { MetricsPayload } from "../../lib/metricsClient";
 
@@ -117,6 +117,62 @@ describe("MetricsPanel", () => {
             const tile = (await screen.findByText("Error rate")).closest("div")?.parentElement;
             expect(tile).not.toBeNull();
             if (tile) expect(within(tile).getByText("—")).toBeInTheDocument();
+        });
+    });
+
+    describe("error wording and visibility pause", () => {
+        afterEach(() => {
+            jest.useRealTimers();
+            Object.defineProperty(document, "hidden", { value: false, configurable: true });
+        });
+
+        it("omits 'Showing the last values received.' when initial load fails", async () => {
+            global.fetch = jest.fn().mockRejectedValue(new TypeError("NetworkError")) as unknown as typeof fetch;
+            render(<MetricsPanel />);
+
+            const message = await screen.findByText(/could not reach|network/i);
+            expect(message.textContent).not.toMatch(/showing the last values received/i);
+        });
+
+        it("appends 'Showing the last values received.' when a later refresh fails", async () => {
+            const fn = jest
+                .fn()
+                .mockResolvedValueOnce({ ok: true, status: 200, json: async () => payload() })
+                .mockRejectedValueOnce(new TypeError("NetworkError"));
+            global.fetch = fn as unknown as typeof fetch;
+            render(<MetricsPanel />);
+
+            await screen.findByText("Error rate");
+            fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+
+            const message = await screen.findByText(/showing the last values received/i);
+            expect(message).toBeInTheDocument();
+        });
+
+        it("pauses polling while hidden and polls immediately on visibilitychange", async () => {
+            jest.useFakeTimers();
+            const fn = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => payload() });
+            global.fetch = fn as unknown as typeof fetch;
+            render(<MetricsPanel />);
+
+            await act(async () => {
+                await Promise.resolve();
+            });
+            expect(fn).toHaveBeenCalledTimes(1);
+
+            Object.defineProperty(document, "hidden", { value: true, configurable: true });
+            await act(async () => {
+                jest.advanceTimersByTime(15_000);
+                await Promise.resolve();
+            });
+            expect(fn).toHaveBeenCalledTimes(1);
+
+            Object.defineProperty(document, "hidden", { value: false, configurable: true });
+            await act(async () => {
+                document.dispatchEvent(new Event("visibilitychange"));
+                await Promise.resolve();
+            });
+            expect(fn).toHaveBeenCalledTimes(2);
         });
     });
 });

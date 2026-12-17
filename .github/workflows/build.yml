@@ -32,12 +32,19 @@ jobs:
 
       - name: Get changed image files
         id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
         run: |
-          before="${{ github.event.before }}"
-          if [ "$before" = "0000000000000000000000000000000000000000" ]; then
-            before="HEAD~1"
+          before="$BEFORE"
+          if [ "$before" = "0000000000000000000000000000000000000000" ] || [ -z "$before" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+            if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              before="HEAD~1"
+            else
+              exit 0
+            fi
           fi
-          files=$(git diff --name-only -r "$before" "${{ github.sha }}" -- 'public/images/*.png' 'public/images/*.jpg' 'public/images/*.jpeg')
+          files=$(git -c core.quotePath=false diff --name-only -r "$before" "$SHA" -- 'public/images/*.png' 'public/images/*.jpg' 'public/images/*.jpeg')
           if [ -n "$files" ]; then
             echo "files<<EOF" >> "$GITHUB_OUTPUT"
             echo "$files" >> "$GITHUB_OUTPUT"
@@ -50,12 +57,14 @@ jobs:
 
       - name: Convert images to WebP (overwrite originals)
         if: steps.changed.outputs.files != ''
+        env:
+          FILES: ${{ steps.changed.outputs.files }}
         run: |
-          echo "${{ steps.changed.outputs.files }}" | while read img; do
+          while IFS= read -r img; do
             [ -f "$img" ] || continue
             cwebp -quiet "$img" -o "${img%.*}.webp"
             rm "$img"
-          done
+          done <<< "$FILES"
 
       - name: Commit changes
         if: steps.changed.outputs.files != ''
@@ -79,6 +88,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref_name || '' }}
         # No submodules: external/cicd is vendored directly into the repo
         # (committed tracked files, NOT a submodule). The build doesn't use it.
 
@@ -93,8 +104,17 @@ jobs:
       - name: Install dependencies
         run: bun install
 
-      - name: Lint
-        run: bun run lint
+      - name: Install worker dependencies
+        run: cd worker && bun install
+
+      - name: Check formatting and lint
+        run: bun run check
+
+      - name: Typecheck app
+        run: ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit
+
+      - name: Check and typecheck worker
+        run: (cd worker && bun run check && ../node_modules/.bin/tsc --noEmit)
 
       - name: Test
         run: bun run test

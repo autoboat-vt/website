@@ -16,6 +16,7 @@
 
 import { ARCHIVE_MARKER, ARCHIVE_SEEDED_KEY } from "../../../worker/src/archiveChannel";
 import worker from "../../../worker/src/index";
+import { createSession } from "../../../worker/src/session";
 
 const GUILD = "1017960606403416085";
 const OFFICER_VOICE = "1550594891766308997";
@@ -65,12 +66,17 @@ function makeKv(store: Record<string, unknown> = {}) {
     return {
         store,
         writes,
-        async get(key: string) {
-            return key in store ? (store[key] as unknown) : null;
+        async get(key: string, options?: { type?: "json" }) {
+            if (!(key in store)) return null;
+            const value = store[key];
+            if (options?.type === "json" && typeof value === "string") {
+                return JSON.parse(value);
+            }
+            return value;
         },
         async put(key: string, value: string) {
             writes[key] = JSON.parse(value);
-            store[key] = JSON.parse(value);
+            store[key] = value;
         },
     };
 }
@@ -134,6 +140,7 @@ interface StubOptions {
 /** Stub Discord, recording which calls were made and what was written. */
 function stubDiscord(opts: StubOptions = {}) {
     const calls: { method: string; url: string }[] = [];
+    let postSeq = 0;
     global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         const method = (init?.method ?? "GET").toUpperCase();
@@ -150,7 +157,10 @@ function stubDiscord(opts: StubOptions = {}) {
             if (method === "GET") {
                 return new Response(JSON.stringify(opts.messages ?? []), { status: 200 });
             }
-            if (method === "POST") return new Response(JSON.stringify({ id: "new-message" }), { status: 200 });
+            if (method === "POST") {
+                postSeq++;
+                return new Response(JSON.stringify({ id: `new-message-${postSeq}` }), { status: 200 });
+            }
             return new Response(null, { status: 204 });
         }
         if (url.endsWith(`/channels/${ARCHIVE_CHANNEL}`)) {
@@ -168,18 +178,29 @@ function stubDiscord(opts: StubOptions = {}) {
 
 async function call(
     path: string,
-    opts: StubOptions & { kv?: ReturnType<typeof makeKv>; env?: Record<string, string>; method?: string } = {},
+    opts: StubOptions & {
+        kv?: ReturnType<typeof makeKv>;
+        env?: Record<string, string>;
+        method?: string;
+        token?: string;
+    } = {},
 ) {
     const kv = opts.kv ?? makeKv();
     const calls = stubDiscord(opts);
     const { ctx, promises } = makeCtx();
+    const headers: Record<string, string> = {};
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
     const res = await worker.fetch(
-        new Request(`https://worker.test${path}`, { method: opts.method ?? "GET" }),
+        new Request(`https://worker.test${path}`, { method: opts.method ?? "GET", headers }),
         { ...ENV, ...opts.env, EVENTS_KV: kv } as never,
         ctx as never,
     );
     await Promise.all(promises);
     return { res, kv, calls };
+}
+
+async function officerToken() {
+    return (await createSession(ENV.SESSION_SECRET, { id: "1", name: "Officer", canCreateEvents: true })).token;
 }
 
 /** Calls that would have modified the authoritative channel. */
@@ -372,6 +393,68 @@ describe("POST /manage/archive/seed", () => {
         // 401 before 400: no session was presented either. The point is that it
         // cannot succeed without configuration AND authorisation.
         expect([400, 401]).toContain(res.status);
+    });
+
+    it("seeds the channel, records messageIds, and sets the seeded flag (200)", async () => {
+        const kv = makeKv();
+        const token = await officerToken();
+        const { res, kv: after } = await call("/manage/archive/seed", { method: "POST", token, kv });
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { seeded: boolean; events: number; posted: number };
+        expect(body.seeded).toBe(true);
+        expect(body.events).toBe(2);
+        expect(body.posted).toBe(2);
+        expect(after.store[ARCHIVE_SEEDED_KEY]).toBe("1");
+        const cached = after.writes["events:v2"] as {
+            messageIds?: Record<string, string>;
+            messageIdsChannelId?: string;
+        };
+        expect(cached.messageIdsChannelId).toBe(ARCHIVE_CHANNEL);
+        expect(Object.keys(cached.messageIds ?? {}).sort()).toEqual(["live-1", "officer-1"]);
+    });
+
+    it("409s and leaves the archive unseeded when any event fails to post", async () => {
+        const kv = makeKv();
+        const token = await officerToken();
+        const oversized = {
+            ...LIVE_EVENTS[0],
+            id: "huge-1",
+            description: "x".repeat(2500),
+        };
+        const { res, kv: after } = await call("/manage/archive/seed", {
+            method: "POST",
+            token,
+            kv,
+            events: [oversized] as unknown as typeof LIVE_EVENTS,
+        });
+        expect(res.status).toBe(409);
+        const body = (await res.json()) as { seeded: boolean; tooLarge: string[] };
+        expect(body.seeded).toBe(false);
+        expect(body.tooLarge).toEqual(["huge-1"]);
+        expect(after.store[ARCHIVE_SEEDED_KEY]).toBeUndefined();
+    });
+});
+
+describe("POST /manage/archive/reconcile", () => {
+    it("reconciles on demand when seeded and configured (200)", async () => {
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1", "events:v2": { fetchedAt: 0, events: [] } });
+        const token = await officerToken();
+        const { res } = await call("/manage/archive/reconcile", { method: "POST", token, kv });
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { reconciled: boolean; posted: number };
+        expect(body.reconciled).toBe(true);
+        expect(body.posted).toBe(2);
+    });
+
+    it("409s with both reason and error when the archive is not seeded", async () => {
+        const kv = makeKv();
+        const token = await officerToken();
+        const { res } = await call("/manage/archive/reconcile", { method: "POST", token, kv });
+        expect(res.status).toBe(409);
+        const body = (await res.json()) as { reconciled: boolean; reason: string; error: string };
+        expect(body.reconciled).toBe(false);
+        expect(body.reason).toContain("not been seeded");
+        expect(body.error).toBe(body.reason);
     });
 });
 
@@ -613,6 +696,56 @@ describe("idempotency without a working read", () => {
         expect(calls.filter((c) => c.method === "POST").length).toBeGreaterThan(0);
     });
 
+    it("keeps a past event and refuses to delete its Discord message when the read returns empty", async () => {
+        // Regression test: an empty channel read (e.g. missing READ_MESSAGE_HISTORY)
+        // with recorded messageIds must NOT drop past events from `desired` or
+        // delete their Discord messages.
+        const pastRecord = {
+            ...record,
+            id: "past-1",
+            name: "Past Meeting",
+            start: "2020-01-01T19:00:00.000Z",
+            end: "2020-01-01T20:00:00.000Z",
+            status: "completed",
+        };
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": {
+                fetchedAt: 0,
+                events: [pastRecord, record],
+                messageIds: { "past-1": "m-past", "live-1": "m-live" },
+                messageIdsChannelId: ARCHIVE_CHANNEL,
+            },
+        });
+        const { calls, kv: after } = await call("/events", { kv, messages: [] });
+        expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+        const written = after.writes["events:v2"] as { events: { id: string }[] };
+        expect(written.events.map((e) => e.id)).toContain("past-1");
+    });
+
+    it("persists messageIdsChannelId across loadEvents misses so recorded ids survive", async () => {
+        // First miss: loadEvents reconciles against Discord and writes messageIds + messageIdsChannelId.
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": { fetchedAt: 0, events: [] },
+        });
+        await call("/events", { kv, messages: [] });
+        const firstWrite = kv.writes["events:v2"] as {
+            fetchedAt: number;
+            events: unknown[];
+            messageIds?: Record<string, string>;
+            messageIdsChannelId?: string;
+        };
+        expect(firstWrite.messageIdsChannelId).toBe(ARCHIVE_CHANNEL);
+        expect(Object.keys(firstWrite.messageIds ?? {}).sort()).toEqual(["live-1", "officer-1"]);
+
+        // Force a second miss where the channel read returns [] (blind read).
+        kv.store["events:v2"] = { ...firstWrite, fetchedAt: 0 };
+        const { calls } = await call("/events", { kv, messages: [] });
+        expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+        expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+    });
+
     it("prefers the channel read when it works, so a deleted message is re-posted", async () => {
         // A working read is authoritative: nothing is in the channel, so the
         // archive genuinely needs writing even though an id was recorded.
@@ -700,5 +833,159 @@ describe("a recreated channel must be rebuilt, not skipped", () => {
         // only the officer event is posted. No repair storm.
         expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
         expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+
+    it("preserves old channel ids and historical events across multiple misses and cron ticks until re-seeded", async () => {
+        const oldChannelId = "999999999999999999";
+        const pastRecord = {
+            ...record,
+            id: "past-1",
+            name: "Past Meeting",
+            start: "2020-01-01T19:00:00.000Z",
+            end: "2020-01-01T20:00:00.000Z",
+            status: "completed",
+        };
+        const kv = makeKv({
+            [ARCHIVE_SEEDED_KEY]: "1",
+            "events:v2": {
+                fetchedAt: 0,
+                events: [pastRecord, record],
+                messageIds: { "past-1": "old-past-msg", "live-1": "old-live-msg" },
+                messageIdsChannelId: oldChannelId,
+            },
+        });
+
+        const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        try {
+            // Miss 1: new ARCHIVE_CHANNEL is empty and unseeded; history and old channel metadata must survive.
+            const miss1 = await call("/events", { kv, messages: [] });
+            expect(miss1.res.status).toBe(200);
+            expect(channelWrites(miss1.calls)).toEqual([]);
+            const miss1Body = (await miss1.res.json()) as { id: string }[];
+            expect(miss1Body.map((e) => e.id).sort()).toEqual(["live-1", "past-1"]);
+
+            const afterMiss1 = JSON.parse(kv.store["events:v2"] as string) as {
+                fetchedAt: number;
+                events: { id: string }[];
+                messageIds?: Record<string, string>;
+                messageIdsChannelId?: string;
+            };
+            expect(afterMiss1.messageIdsChannelId).toBe(oldChannelId);
+            expect(afterMiss1.messageIds).toEqual({ "past-1": "old-past-msg", "live-1": "old-live-msg" });
+            expect(afterMiss1.events.map((e) => e.id)).toContain("past-1");
+
+            // /archive/health must continue reporting moved/unseeded after Miss 1.
+            const health = await call("/archive/health", { kv, messages: [] });
+            const healthBody = (await health.res.json()) as {
+                seeded: boolean;
+                authoritative: boolean;
+                warnings: string[];
+            };
+            expect(healthBody.seeded).toBe(false);
+            expect(healthBody.authoritative).toBe(false);
+            expect(healthBody.warnings.join(" ")).toContain("ARCHIVE_CHANNEL_ID changed");
+
+            // Simulate cache TTL expiry before Miss 2.
+            kv.store["events:v2"] = JSON.stringify({ ...afterMiss1, fetchedAt: 0 });
+
+            // Miss 2: still unseeded for the new channel, so it must NOT read/write the empty channel or drop past-1.
+            const miss2 = await call("/events", { kv, messages: [] });
+            expect(miss2.res.status).toBe(200);
+            expect(channelWrites(miss2.calls)).toEqual([]);
+            const miss2Body = (await miss2.res.json()) as { id: string }[];
+            expect(miss2Body.map((e) => e.id).sort()).toEqual(["live-1", "past-1"]);
+
+            const afterMiss2 = JSON.parse(kv.store["events:v2"] as string) as {
+                events: { id: string }[];
+                messageIds?: Record<string, string>;
+                messageIdsChannelId?: string;
+            };
+            expect(afterMiss2.messageIdsChannelId).toBe(oldChannelId);
+            expect(afterMiss2.events.map((e) => e.id)).toContain("past-1");
+
+            // Cron reconcileEventsArchive must also skip until POST /manage/archive/seed runs.
+            const cronCalls = stubDiscord({ messages: [] });
+            const { ctx, promises } = makeCtx();
+            await worker.scheduled({ cron: "*/15 * * * *" } as never, { ...ENV, EVENTS_KV: kv } as never, ctx as never);
+            await Promise.all(promises);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            await Promise.all(promises);
+            expect(channelWrites(cronCalls)).toEqual([]);
+            expect(
+                logSpy.mock.calls.map((c) => String(c[0])).some((l) => l.includes("ARCHIVE_CHANNEL_ID changed")),
+            ).toBe(true);
+            const afterCron = JSON.parse(kv.store["events:v2"] as string) as {
+                events: { id: string }[];
+                messageIdsChannelId?: string;
+            };
+            expect(afterCron.messageIdsChannelId).toBe(oldChannelId);
+            expect(afterCron.events.map((e) => e.id)).toContain("past-1");
+        } finally {
+            warnSpy.mockRestore();
+            logSpy.mockRestore();
+        }
+    });
+});
+
+describe("scheduled cron dispatch", () => {
+    async function triggerCron(cron: string | undefined, opts: { driveConfigured?: boolean } = {}) {
+        const kv = makeKv({ [ARCHIVE_SEEDED_KEY]: "1", "events:v2": { fetchedAt: 0, events: [] } });
+        const calls = stubDiscord();
+        const { ctx, promises } = makeCtx();
+        const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        const errSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const driveEnv = opts.driveConfigured
+                ? {
+                      DRIVE_GALLERY_FOLDER_ID: "folder-1",
+                      GOOGLE_SERVICE_ACCOUNT_EMAIL: "svc@example.com",
+                      GOOGLE_PRIVATE_KEY: "bad-key",
+                  }
+                : {};
+            const controller = (cron === undefined ? {} : { cron }) as never;
+            await worker.scheduled(controller, { ...ENV, ...driveEnv, EVENTS_KV: kv } as never, ctx as never);
+            await Promise.all(promises);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            await Promise.all(promises);
+            return {
+                kv,
+                calls,
+                warns: warnSpy.mock.calls.map((c) => String(c[0])),
+                logs: logSpy.mock.calls.map((c) => String(c[0])),
+                errors: errSpy.mock.calls.map((c) => String(c[0])),
+            };
+        } finally {
+            warnSpy.mockRestore();
+            logSpy.mockRestore();
+            errSpy.mockRestore();
+        }
+    }
+
+    it("runs only gallery sync on the */5 cron", async () => {
+        const { calls, kv, warns, logs } = await triggerCron("*/5 * * * *");
+        expect(warns.some((w) => w.includes("gallery sync skipped"))).toBe(true);
+        expect(calls).toEqual([]);
+        expect(kv.writes).toEqual({});
+        expect(logs.some((l) => l.includes("event archive"))).toBe(false);
+    });
+
+    it("runs only archive reconcile on the */15 cron", async () => {
+        const { calls, kv, warns, logs, errors } = await triggerCron("*/15 * * * *", { driveConfigured: true });
+        expect(calls.some((c) => c.url.includes("/scheduled-events"))).toBe(true);
+        expect(kv.writes["events:v2"]).toBeDefined();
+        expect(kv.writes["archive:status:v1"]).toBeDefined();
+        expect(logs.some((l) => l.includes("event archive"))).toBe(true);
+        expect(warns.some((w) => w.includes("gallery"))).toBe(false);
+        expect(errors.some((e) => e.includes("gallery"))).toBe(false);
+    });
+
+    it("runs both jobs when controller.cron is absent", async () => {
+        const { calls, kv, warns, logs } = await triggerCron(undefined);
+        expect(warns.some((w) => w.includes("gallery sync skipped"))).toBe(true);
+        expect(calls.some((c) => c.url.includes("/scheduled-events"))).toBe(true);
+        expect(kv.writes["events:v2"]).toBeDefined();
+        expect(logs.some((l) => l.includes("event archive"))).toBe(true);
     });
 });

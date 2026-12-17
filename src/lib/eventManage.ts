@@ -29,6 +29,31 @@ import { EVENTS_URL } from "./discord";
 /** Key for the persisted session. Namespaced so it cannot collide. */
 const SESSION_STORAGE_KEY = "autoboat.calendar.session";
 
+/** Document event broadcast whenever the stored session is saved or cleared. */
+const SESSION_CHANGE_EVENT = "autoboat:session-change";
+
+function notifySessionChange(): void {
+    if (typeof document === "undefined") return;
+    document.dispatchEvent(new CustomEvent(SESSION_CHANGE_EVENT));
+}
+
+/**
+ * Subscribe to officer session changes across sibling controls (sign-in,
+ * sign-out, 401 expiry, and tab focus). Returns an unsubscribe callback.
+ */
+export function subscribeSession(cb: () => void): () => void {
+    if (typeof document !== "undefined") {
+        document.addEventListener(SESSION_CHANGE_EVENT, cb);
+    }
+    globalThis.addEventListener?.("focus", cb);
+    return () => {
+        if (typeof document !== "undefined") {
+            document.removeEventListener(SESSION_CHANGE_EVENT, cb);
+        }
+        globalThis.removeEventListener?.("focus", cb);
+    };
+}
+
 /** Where the Worker's management routes live. */
 export const MANAGE_URL = `${EVENTS_URL}/manage`;
 
@@ -160,6 +185,14 @@ function readStoredSession(): StoredSession | null {
     }
 }
 
+function clearStoredSession(): void {
+    try {
+        globalThis.localStorage?.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+        // Nothing to do; the in-memory state is cleared by the caller.
+    }
+}
+
 /**
  * The current session, or null when absent/expired.
  *
@@ -171,7 +204,7 @@ export function loadSession(now: Date = new Date()): ManageSession | null {
     const stored = readStoredSession();
     if (!stored) return null;
     if (stored.expiresAt <= now.getTime()) {
-        clearSession();
+        clearStoredSession();
         return null;
     }
     return stored;
@@ -184,15 +217,13 @@ function saveSession(session: StoredSession): void {
         // A blocked store means the session lasts only for this page view,
         // which is still usable -- do not fail the login over it.
     }
+    notifySessionChange();
 }
 
 /** Forget the persisted session. Safe to call when none is stored. */
 export function clearSession(): void {
-    try {
-        globalThis.localStorage?.removeItem(SESSION_STORAGE_KEY);
-    } catch {
-        // Nothing to do; the in-memory state is cleared by the caller.
-    }
+    clearStoredSession();
+    notifySessionChange();
 }
 
 /** Read one of our JSON error bodies, tolerating a non-JSON response. */

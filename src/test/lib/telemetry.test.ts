@@ -306,6 +306,14 @@ describe("telemetry client", () => {
         it("returns null for the (0,0) sentinel", () => {
             expect(positionFromStatus({ latitude: 0, longitude: 0 })).toBeNull();
         });
+        it("returns null for near-zero GPS noise around (0,0)", () => {
+            expect(positionFromStatus({ latitude: 0.0005, longitude: -0.0005 })).toBeNull();
+            expect(positionFromStatus({ latitude: -0.0009, longitude: 0.0009 })).toBeNull();
+        });
+        it("keeps valid coordinates where only one axis is near zero", () => {
+            expect(positionFromStatus({ latitude: 37.22, longitude: 0 })).toEqual({ lat: 37.22, lng: 0 });
+            expect(positionFromStatus({ latitude: 0, longitude: -80.41 })).toEqual({ lat: 0, lng: -80.41 });
+        });
         it("returns null for non-numeric coords", () => {
             expect(positionFromStatus({ latitude: "x", longitude: -80 } as never)).toBeNull();
             expect(positionFromStatus({ latitude: NaN, longitude: -80 } as never)).toBeNull();

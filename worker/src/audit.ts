@@ -95,29 +95,52 @@ export function parseDeletedEventEntries(payload: unknown): DeletedEventEntry[] 
     return parsed;
 }
 
+function parseSnowflakeBigInt(value: string): bigint | null {
+    if (!/^\d+$/.test(value)) return null;
+    try {
+        return BigInt(value);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Compare two snowflakes chronologically using BigInt (Discord snowflakes
+ * exceed Number.MAX_SAFE_INTEGER), with lexical fallback for non-numeric input.
+ */
+export function compareSnowflakes(a: string, b: string): number {
+    const ba = parseSnowflakeBigInt(a);
+    const bb = parseSnowflakeBigInt(b);
+    if (ba !== null && bb !== null) {
+        return ba < bb ? -1 : ba > bb ? 1 : 0;
+    }
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * Whether a page of deletions reaches back far enough to stop paging.
  *
  * The watermark is the snowflake of the newest entry seen on the previous run.
- * Discord snowflakes are chronological, so comparing them as numbers orders
- * audit entries exactly as Discord does. A page whose OLDEST entry is still newer
- * than the watermark has not reached known ground yet, so another page is needed.
+ * Discord snowflakes are chronological, so comparing them as BigInt orders
+ * audit entries exactly as Discord does without IEEE-754 precision loss. A page
+ * whose OLDEST entry is still newer than the watermark has not reached known
+ * ground yet, so another page is needed.
  *
  * Returns true when paging should stop: which is also the case when any snowflake
  * is missing, because the alternative is looping on the same page.
  */
 export function pageReachedWatermark(snowflakes: (string | null)[], watermark: string | null): boolean {
     if (watermark === null) return false;
-    const known = Number(watermark);
-    if (!Number.isFinite(known)) return true;
-    let oldest = Number.POSITIVE_INFINITY;
+    const known = parseSnowflakeBigInt(watermark);
+    if (known === null) return true;
+    let oldest: bigint | null = null;
     for (const snowflake of snowflakes) {
         if (snowflake === null) return true;
-        const value = Number(snowflake);
-        if (!Number.isFinite(value)) return true;
-        if (value < oldest) oldest = value;
+        const value = parseSnowflakeBigInt(snowflake);
+        if (value === null) return true;
+        if (oldest === null || value < oldest) oldest = value;
     }
-    if (!Number.isFinite(oldest)) return true;
+    if (oldest === null) return true;
     return oldest <= known;
 }
 
@@ -128,12 +151,12 @@ export function pageReachedWatermark(snowflakes: (string | null)[], watermark: s
  * malformed response cannot move the cursor backwards and re-read old pages.
  */
 export function newestSnowflake(snowflakes: (string | null)[], previous: string | null): string | null {
-    let newest: number | null = null;
+    let newest: bigint | null = null;
     let asString: string | null = null;
     for (const snowflake of snowflakes) {
         if (snowflake === null) continue;
-        const value = Number(snowflake);
-        if (!Number.isFinite(value)) continue;
+        const value = parseSnowflakeBigInt(snowflake);
+        if (value === null) continue;
         if (newest === null || value > newest) {
             newest = value;
             asString = snowflake;

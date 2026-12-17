@@ -75,13 +75,22 @@ if (missing.length > 0) {
     );
 }
 
+function escapeXml(value) {
+    return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&apos;");
+}
+
 const entries = indexable
     .map(
         (route) => `    <url>
-        <loc>${canonicalFor(route.path)}</loc>
-        <lastmod>${buildDate}</lastmod>
-        <changefreq>${route.changefreq}</changefreq>
-        <priority>${route.priority}</priority>
+        <loc>${escapeXml(canonicalFor(route.path))}</loc>
+        <lastmod>${escapeXml(buildDate)}</lastmod>
+        <changefreq>${escapeXml(route.changefreq)}</changefreq>
+        <priority>${escapeXml(route.priority)}</priority>
     </url>`,
     )
     .join("\n");

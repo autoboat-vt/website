@@ -8,6 +8,7 @@ import BoatPanel from "../components/BoatPanel";
 import Card from "../components/Card";
 import Waypoints from "../components/Waypoints";
 import { useBoatHistory } from "../hooks/useBoatHistory";
+import { MAPTILER_TILE_URL } from "../lib/mapTiles";
 import {
     type BoatWithPosition,
     fetchFleetState,
@@ -255,23 +256,16 @@ export default function LiveMap() {
         poll();
     };
 
-    // MapTiler-hosted OpenStreetMap raster style. We use a single style for
-    // both light and dark site modes because MapTiler's dark styles render
-    // empty ocean tiles as solid black (0,0,0) — at (0,0) the map would look
-    // blank. The OSM style renders ocean as light blue, which stays visible.
-    // 512px tiles + zoomOffset -1 is MapTiler's hi-DPI convention.
-    // WARNING: Must stay in sync with MAPTILER_KEY in EventMap.tsx. Tiles are
-    // fetched anonymously from the browser, so a revoked or rotated key fails
-    // with nothing more than a 403 placeholder image in place of every tile --
-    // no console error that names the cause. If either map goes blank, curl a
-    // tile URL from that key first.
-    const mapTilerKey = "cgMC3WGf9i7Di4lU79UT";
-    const tileUrl = `https://api.maptiler.com/maps/openstreetmap/{z}/{x}/{y}.jpg?key=${mapTilerKey}`;
+    // MapTiler-hosted OpenStreetMap raster style (shared with EventMap via
+    // src/lib/mapTiles.ts). 512px tiles + zoomOffset -1 is MapTiler's hi-DPI
+    // convention.
+    const tileUrl = MAPTILER_TILE_URL;
     const tileAttribution =
         '<a href="https://www.maptiler.com/copyright/" target="_blank">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap contributors</a>';
 
     return (
         <section className="section mx-auto grid max-w-275 gap-6 px-4 py-10 lg:max-w-350">
+            <h1 className="sr-only">Live Map</h1>
             <Card>
                 <span className="kicker">Live Telemetry</span>
                 <h3>
@@ -476,7 +470,7 @@ export default function LiveMap() {
                         {boatsWithoutPosition.map((b) => (
                             <li
                                 key={b.instance.instance_id}
-                                className="flex items-center justify-between gap-2 rounded-lg border border-black/5 bg-black/3 px-3 py-2 text-sm"
+                                className="flex items-center justify-between gap-2 rounded-lg border border-black/5 bg-black/3 px-3 py-2 text-sm dark:border-white/10 dark:bg-white/5"
                             >
                                 <span className="font-semibold">
                                     {b.instance.instance_identifier || `Boat #${b.instance.instance_id}`}

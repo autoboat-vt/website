@@ -349,7 +349,7 @@ function VesselImageModal({ vessel, onClose }: { vessel: Vessel; onClose: () => 
             aria-label={`${vessel.name} image`}
             onClick={handleBackdropClick}
             onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") handleClose();
+                if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) handleClose();
             }}
         >
             <div className="vessel-image-modal__panel">
@@ -399,7 +399,7 @@ function FleetCard({ vessel, onImageClick }: { vessel: Vessel; onImageClick: () 
             <span className="kicker">{vessel.subtitle}</span>
             <p className="text-[1.1rem]">{vessel.description}</p>
             {vessel.specs.length > 0 && (
-                <div className="mt-6 grid grid-cols-2 gap-4 border-t border-black/8 pt-6">
+                <div className="mt-6 grid grid-cols-2 gap-4 border-t border-black/8 pt-6 dark:border-white/10">
                     {vessel.specs.map((spec) => (
                         <div key={spec.label}>
                             <span className="data-callout__label">{spec.label}</span>
@@ -451,7 +451,7 @@ export default function Fleet() {
                         id={vessel.name.toLowerCase()}
                         className={`fleet-section-title mx-auto flex w-[min(1100px,90%)] items-center gap-4${i === 0 ? " mt-16" : " mt-10"}`}
                     >
-                        <span className="h-px flex-1 bg-black/10" />
+                        <span className="h-px flex-1 bg-black/10 dark:bg-white/15" />
                         <h2 className="m-0! flex items-center gap-2.5 font-heading text-[clamp(18px,2.5vw,28px)] font-extrabold">
                             {vessel.name}
                             <span
@@ -464,7 +464,7 @@ export default function Fleet() {
                                 {vessel.status}
                             </span>
                         </h2>
-                        <span className="h-px flex-1 bg-black/10" />
+                        <span className="h-px flex-1 bg-black/10 dark:bg-white/15" />
                     </div>
                     <FleetCard vessel={vessel} onImageClick={() => setModalVessel(vessel)} />
                 </div>

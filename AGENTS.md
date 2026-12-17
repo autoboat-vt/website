@@ -83,7 +83,7 @@ src/
   components/           # shared UI (Header, Footer, Card, Gallery, etc.)
   pages/                # one component per route (Home, OurTeam, Fleet, ...)
   hooks/                # useBoatHistory, useTheme, usePageMeta (per-route SEO tags)
-  lib/                  # telemetry.ts (REST client), discord.ts, eventChannels.ts (subteam grouping + filter), galleryClient.ts (gallery API + upload), galleryView.ts (tile merge/alt text), loginRedirect.ts (shared ?code= exchange), vtColors.ts, galleryImages.ts (curated gallery data), metricsClient.ts (reduced telemetry metrics), seo.ts + seoRoutes.json (route metadata)
+  lib/                  # telemetry.ts (REST client), discord.ts, eventChannels.ts (subteam grouping + filter), eventManage.ts (officer session + event CRUD), galleryClient.ts (gallery API + upload), galleryView.ts (tile merge/alt text), imageConvert.ts (browser WebP conversion), loginRedirect.ts (shared ?code= exchange), mapTiles.ts (shared MapTiler tile URL), vtColors.ts, galleryImages.ts (curated gallery data), metricsClient.ts (reduced telemetry metrics), seo.ts + seoRoutes.json (route metadata)
   test/                 # jest tests + __mocks__/
 scripts/
   deploy.sh             # manual deploy: site to VT GitLab (S4 -> S3) AND the Cloudflare Worker
@@ -92,6 +92,7 @@ scripts/
   generate-sitemap.mjs  # writes dist/sitemap.xml from src/lib/seoRoutes.json
   docs-stubs.mjs        # copies the /documentation loader to dist/documentation/<path>/index.html for every page in src/lib/docsPaths.json (S3 has no directory-index fallback)
   sync-docs-paths.mjs   # regenerates src/lib/docsPaths.json from the sibling documentation repo (run after docs pages change)
+  configure-dependabot-automerge.sh  # configures repo auto-merge + main branch protection for Dependabot PRs
   bump-cicd.sh          # pulls upstream cicd files into external/cicd/ (vendored, not a submodule)
 worker/                 # Cloudflare Worker proxying Discord scheduled events for /calendar
   wrangler.jsonc        # worker config (KV binding, env vars)
@@ -269,6 +270,7 @@ Tailwind v4's layer order is `theme, base, utilities`; `@layer components` in `s
 - `"jsx": "react-jsx"` — automatic runtime (no `import React`).
 - `"isolatedModules": true` + `"moduleDetection": "force"` — every file is a module; required for SWC/Vite per-file transpilation.
 - `"include": ["src", "vite.config.ts"]` — `external/`, `scripts/`, `public/` are NOT typechecked.
+- `tsconfig.app.json` extends `tsconfig.json` and excludes `src/test/worker` so CI (`.github/workflows/build.yml`) and pre-deploy checks run `./node_modules/.bin/tsc -p tsconfig.app.json --noEmit` on `src/` without breaking `tsconfig.json` `"types": []`.
 
 ### Biome config (`biome.json`)
 
@@ -284,7 +286,7 @@ Tailwind v4's layer order is `theme, base, utilities`; `@layer components` in `s
 - Dev server runs on port 3000 with `open: true`.
 - Plugins: `@vitejs/plugin-react` + `@tailwindcss/vite` (Tailwind v4 CSS-first, no `tailwind.config.js`).
 - `define` maps `globalThis.__VITE_TELEMETRY_URL__` from `process.env.VITE_TELEMETRY_URL` at build time. Source reads `globalThis`, not `import.meta.env`, so Jest can polyfill it — `import.meta` is syntax (can't be polyfilled in Jest's CJS runtime). `telemetry.ts` declares `global var __VITE_TELEMETRY_URL__: string | undefined`.
-- No `tsc` in the build — TypeScript is editor-only. Type errors won't fail `bun run build` (only `biome check` and the Vite build run).
+- No `tsc` in the Vite build -- TypeScript errors won't fail `bun run build` directly, though CI (`build.yml`) runs `bun run check`, `tsc -p tsconfig.app.json --noEmit`, worker `check` + `tsc --noEmit`, `bun run test`, and `bun run build`.
 - `scripts/spa-fallback.mjs` runs as a post-build step (see `package.json` `build` script) to copy `dist/index.html` to each route path for S3 SPA routing.
 - **Routes are code-split** (`src/App.tsx`): every page except `Home` is `lazy()` + a single `<Suspense>` around `<Routes>`. WARNING: **Keep `Home` eager.** It is both the landing page and the `*` fallback, so splitting it adds a round trip before the first paint and the prerendered HTML already carries its content. Before the split the app shipped one 546 kB chunk (Leaflet + calendar + event UI on every page); first load is now ~324 kB raw / ~95 kB gzip. The largest remaining chunk is `index` (~248 kB, React + router) plus `TileLayer` (~153 kB, Leaflet, only pulled in by `/live`).
 - WARNING: **`src/test/lib/seo.test.ts` regex-parses route paths out of `src/App.tsx`** to check them against `src/lib/seoRoutes.json`. It cannot tell prose from JSX, so a literal path attribute in a comment becomes a phantom route and the sync test fails. Keep each `<Route>` on one line with `path` first, and never write an example route in a comment there.
@@ -300,17 +302,20 @@ Tailwind v4's layer order is `theme, base, utilities`; `@layer components` in `s
 
 ### Environment variables & secrets
 
-- `VITE_TELEMETRY_URL` — only Vite-prefixed vars are exposed to the client bundle. Wired through `vite.config.ts` `define` -> `globalThis.__VITE_TELEMETRY_URL__`. Empty string if unset (falls back to default URL in `telemetry.ts`).
+- `VITE_TELEMETRY_URL` - base URL for the live-boat telemetry API, wired through `vite.config.ts` `define` -> `globalThis.__VITE_TELEMETRY_URL__`. Empty string if unset (falls back to default URL in `src/lib/telemetry.ts`).
+- `VITE_EVENTS_URL` - base URL for the Discord events Cloudflare Worker (`globalThis.__VITE_EVENTS_URL__`). Falls back to the placeholder in `src/lib/discord.ts` if unset.
+- `VITE_METRICS_URL` - base URL of the Worker serving reduced telemetry metrics (`globalThis.__VITE_METRICS_URL__`, read in `src/lib/metricsClient.ts`).
+- `VITE_GALLERY_IMAGE_BASE` - optional base URL override for `/gallery` image bytes (`globalThis.__VITE_GALLERY_IMAGE_BASE__`, read in `src/lib/galleryClient.ts`). Empty by default.
 - `.env`, `.env.local`, `.env.*.local` are gitignored. Don't commit real env files.
-- `.vscode/` policy: `.gitignore` has `.vscode/*` then `!.vscode/settings.json` — everything in `.vscode/` is ignored EXCEPT `settings.json`, which is committed so the Biome config-discovery fix (`biome.configurationPath`) is shared with the team. Don't commit personal files like `extensions.json`, `launch.json`, or `tasks.json` — add a new `!.vscode/<file>` negation only if a setting is genuinely project-shared.
-- **`chat.tools.terminal.autoApprove` in `.vscode/settings.json` pre-approves the local toolchain** (`npx jest`, `npx tsc`, `bun run test|check|lint|format|build|dev`, plus `grep`/`sed`/`tail`/`head`) so agent runs do not prompt on every command. WARNING: **Keys are either a literal command (`"grep"`) or a DELIMITED regex (`"/^npx jest(\\s|$)/"`)** — a bare string like `"npx *"` is a literal and matches nothing. WARNING: **auto-approve splits compound commands (`&&`, `;`, `|`) and matches each segment independently**, so this really is a security boundary: it is what lets `git push` and `npx wrangler deploy` stay unprompted only because they are NOT listed. `node`/`python3` are broad (arbitrary code execution) and exist only for `node -e` probes; drop them first if auditing. `enableAutoApprove` already defaults `true`, so an empty allowlist still prompts for anything not in VS Code's built-in read-only defaults.
-- The deploy script uses cached VT GitLab SSH credentials — it does not read a token from env. `scripts/bump-cicd.sh` (manual upstream sync of `external/cicd/`) also uses locally-cached VT GitLab creds — anonymous HTTPS fetch of `code.vt.edu` returns 403. There is no automated CI workflow for syncing `external/cicd/` (the old `submodule-update.yml` was removed when the submodule was converted to vendored files).
-- MapTiler API key is currently hardcoded in `LiveMap.tsx` (read-only map tiles). If you move it to an env var, use the `VITE_` prefix and wire through `vite.config.ts` `define`.
+- `.vscode/` policy: `.gitignore` has `.vscode/*` then `!.vscode/settings.json` -- everything in `.vscode/` is ignored EXCEPT `settings.json`, which is committed so the Biome config-discovery fix (`biome.configurationPath`) is shared with the team. Don't commit personal files like `extensions.json`, `launch.json`, or `tasks.json` -- add a new `!.vscode/<file>` negation only if a setting is genuinely project-shared.
+- **`chat.tools.terminal.autoApprove` in `.vscode/settings.json` pre-approves the local toolchain** (`npx jest`, `npx tsc`, `bun run test|check|lint|format|build|dev`, plus `grep`/`sed`/`tail`/`head`) so agent runs do not prompt on every command. WARNING: **Keys are either a literal command (`"grep"`) or a DELIMITED regex (`"/^npx jest(\\s|$)/"`)** -- a bare string like `"npx *"` is a literal and matches nothing. WARNING: **auto-approve splits compound commands (`&&`, `;`, `|`) and matches each segment independently**, so this really is a security boundary: it is what lets `git push` and `npx wrangler deploy` stay unprompted only because they are NOT listed. `node`/`python3` are broad (arbitrary code execution) and exist only for `node -e` probes; drop them first if auditing. `enableAutoApprove` already defaults `true`, so an empty allowlist still prompts for anything not in VS Code's built-in read-only defaults.
+- The deploy script uses cached VT GitLab SSH credentials -- it does not read a token from env. `scripts/bump-cicd.sh` (manual upstream sync of `external/cicd/`) also uses locally-cached VT GitLab creds -- anonymous HTTPS fetch of `code.vt.edu` returns 403. There is no automated CI workflow for syncing `external/cicd/` (the old `submodule-update.yml` was removed when the submodule was converted to vendored files).
+- MapTiler API key lives in `src/lib/mapTiles.ts` (read-only map tiles, shared by `LiveMap.tsx` and `EventMap.tsx`). If you move it to an env var, use the `VITE_` prefix and wire through `vite.config.ts` `define`.
 
 ### Image & asset conventions
 
-- Site images live in `public/images/` organized by page: `a_front_image/`, `fleet/` (the three vessel photos: `ducky.webp`, `theseus.webp`, `lumpy.webp`), `our_team_images/` (with subdirs per subteam: `electronics/`, `mechanical/`, `navarch/`, `sail/`, `software/`), `sponsors/` (sponsor logos, referenced from the `SPONSORS` array in `src/pages/Sponsors.tsx`), plus the home hero at `images/hero.webp`. WARNING: **`public/images/gallery/` no longer exists.** The general team photos moved to the team's Google Drive folder and are served at runtime, so `GALLERY_PHOTOS` was removed from `src/lib/galleryImages.ts`. Don't recreate the folder -- a photo added there ships with the build and needs a redeploy, which is exactly what Drive replaced.
-- WARNING: Sponsor logos render on a band that is hard-coded `bg-white` in both themes (sponsor marks are designed for light backgrounds), so a logo with a white or very light wordmark will be invisible. Check new logos against white. SVG is fine — the `webp-convert` CI job only globs `public/images/*.png|jpg|jpeg`.
+- Site images live in `public/images/` organized by page: `a_front_image/`, `fleet/` (the three vessel photos: `ducky.webp`, `theseus.webp`, `lumpy.webp`), `our_team_images/` (with subdirs per subteam with photos: `electronics/`, `mechanical/`, `software/`), `sponsors/` (sponsor logos, referenced from the `SPONSORS` array in `src/pages/Sponsors.tsx`), plus the home hero at `images/hero.webp`. WARNING: **`public/images/gallery/` no longer exists.** The general team photos moved to the team's Google Drive folder and are served at runtime, so `GALLERY_PHOTOS` was removed from `src/lib/galleryImages.ts`. Don't recreate the folder -- a photo added there ships with the build and needs a redeploy, which is exactly what Drive replaced.
+- WARNING: Sponsor logos render on a band that is hard-coded `bg-white` in both themes (sponsor marks are designed for light backgrounds), so a logo with a white or very light wordmark will be invisible. Check new logos against white. SVG is fine -- the `webp-convert` CI job only matches `.png`/`.jpg`/`.jpeg` under `public/images/`.
 - Reference images from components/pages as absolute paths from `public/` (e.g., `/images/fleet/ducky.webp`). Vite serves `public/` at the root.
 - `BoatMarker` uses `/images/boat-icon.webp` (50px square, centered anchor) — keep this asset in `public/images/`.
 - Lazy-load gallery and below-the-fold images (`loading="lazy"`) — they shift layout, which is why the hash-link scroll effect re-scrolls on a decay schedule.
@@ -350,7 +355,7 @@ WARNING: `og:image` must be an **absolute URL in a raster format**. It was a rel
 
 ### Git hooks
 
-- There are **no git hooks** in this repo. The old `.githooks/pre-commit` hook (which blocked content edits under `external/`) was removed when `external/cicd` was converted from a read-only submodule to vendored tracked files — content edits are now the legitimate update mechanism (via `scripts/bump-cicd.sh`). Branch protection on GitHub (`main`) and the CI `build.yml` workflow are the only enforcement layers.
+- There are **no git hooks** in this repo. The old `.githooks/pre-commit` hook (which blocked content edits under `external/`) was removed when `external/cicd` was converted from a read-only submodule to vendored tracked files -- content edits are now the legitimate update mechanism (via `scripts/bump-cicd.sh`). Branch protection on GitHub (`main`) and the CI `build.yml` workflow (`bun run check`, worker `bun run check` + `tsc --noEmit`, `bun run test`, and `bun run build`) are the enforcement layers.
 - `package.json` has no `prepare` script (it previously activated `.githooks/`).
 
 ### Dependabot

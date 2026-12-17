@@ -511,26 +511,7 @@ payload shows `FREQ=WEEKLY;INTERVAL=2;BYDAY=TU` with no `UNTIL`. Keep the branch
 (it is correct if Discord ever populates `end`, and it is covered by tests), but
 do not expect it to fire today.
 
-WARNING: **`recurrence_rule.start` can disagree with `scheduled_start_time`, and we
-currently ignore it.** Verified live on 2026-09-22: the "Software Team Meeting"
-event had `scheduled_start_time = 2026-09-27T17:30:00Z` while its
-`recurrence_rule.start = 2026-09-20T17:30:00Z` -- Discord had already advanced the
-event's start to the next un-elapsed occurrence, while the rule still described the
-true series origin. `recurrence.ts` does not carry `start` through to the RRULE
-body, so the client feeds `scheduled_start_time` into `rrulestr` as `dtstart`.
-Measured effect on that event over a 2026-09-01..10-15 window: **dtstart=09-27
-yields 3 occurrences (09-27, 10-04, 10-11); dtstart=09-20 yields 4 (adding
-09-20).** The earlier occurrence is silently dropped. The `.ics` feed is unaffected
-for the same reason (clients anchor on `DTSTART`, so they simply never generate the
-earlier one). This is a real but low-severity data-loss-at-the-margin bug: it only
-bites for rules whose `INTERVAL`/`BYDAY` filter does not re-derive the dropped
-date, and only for series that started before the current period. Fixing it means
-threading `rule.start` into the payload and using it as `dtstart`, which changes
-the expanded set -- do that deliberately, with tests, not incidentally. NOTE:
-`General Body Meeting` had the two fields agreeing (`2026-09-29` both), so the
-disagreement is not universal -- and an aligned `rule.start` coincides exactly with
-`scheduled_start_time`, suggesting `scheduled_start_time` marks the *next*
-occurrence while `rule.start` marks the series origin.
+NOTE: **`recurrence_rule.start` can disagree with `scheduled_start_time`**, because Discord advances `scheduled_start_time` to the next un-elapsed occurrence while `recurrence_rule.start` keeps the original series anchor. `resolveSeriesStart` in `worker/src/events.ts` takes the earliest of the two and ships it as `CalendarEvent.seriesStart` (omitted when they agree), and both `expandRecurrences` and `ics.ts` pass `seriesStart` as `dtstart` so past occurrences of a live series stay intact. (See "Past-event retention" above.)
 
 Discord's RRULE subset (as of API v10 / 2026) is:
 

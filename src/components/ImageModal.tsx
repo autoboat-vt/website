@@ -20,6 +20,8 @@ interface ImageModalProps {
 export default function ImageModal({ src, alt, caption, onClose, actions }: ImageModalProps) {
     const closeBtnRef = useRef<HTMLButtonElement>(null);
     const lastActiveRef = useRef<HTMLElement | null>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
     const [isOpen, setIsOpen] = useState(false);
     const [mounted, setMounted] = useState(false);
 
@@ -46,7 +48,7 @@ export default function ImageModal({ src, alt, caption, onClose, actions }: Imag
         closeBtnRef.current?.focus();
 
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
+            if (e.key === "Escape") onCloseRef.current();
         };
         document.addEventListener("keydown", handleKey);
 
@@ -54,7 +56,7 @@ export default function ImageModal({ src, alt, caption, onClose, actions }: Imag
             document.removeEventListener("keydown", handleKey);
             lastActiveRef.current?.focus?.();
         };
-    }, [src, onClose]);
+    }, [src]);
 
     if (!mounted) return null;
 
@@ -70,7 +72,7 @@ export default function ImageModal({ src, alt, caption, onClose, actions }: Imag
             aria-label="Image preview"
             onClick={handleBackdropClick}
             onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") onClose();
+                if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) onClose();
             }}
         >
             <div className="relative max-h-[85vh] max-w-[90vw]">

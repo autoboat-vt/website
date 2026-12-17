@@ -104,7 +104,12 @@
             // matches the theme immediately, before CSS loads.
             // Order: saved preference > system preference > light.
             (() => {
-                const stored = localStorage.getItem("autoboat-theme");
+                let stored = null;
+                try {
+                    stored = localStorage.getItem("autoboat-theme");
+                } catch {
+                    // Storage blocked (private mode / site data disabled).
+                }
                 const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
                 const dark = stored ? stored === "dark" : prefersDark;
                 const root = document.documentElement;

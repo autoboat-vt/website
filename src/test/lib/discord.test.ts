@@ -235,6 +235,32 @@ describe("discord events client", () => {
             expect(result.map((e) => e.name)).toEqual(["Legacy"]);
         });
 
+        it("drops events with non-string location, description, or stopOn", async () => {
+            mockFetchOnce([
+                sampleEvent({
+                    id: "1",
+                    name: "Bad location",
+                    start: "2026-10-01T19:00:00Z",
+                    location: 123 as unknown as string,
+                }),
+                sampleEvent({
+                    id: "2",
+                    name: "Bad description",
+                    start: "2026-10-01T19:00:00Z",
+                    description: { text: "nope" } as unknown as string,
+                }),
+                sampleEvent({
+                    id: "3",
+                    name: "Bad stopOn",
+                    start: "2026-10-01T19:00:00Z",
+                    stopOn: 20261209 as unknown as string,
+                }),
+                sampleEvent({ id: "4", name: "Valid", start: "2026-10-02T19:00:00Z" }),
+            ]);
+            const result = await fetchEvents();
+            expect(result.map((e) => e.name)).toEqual(["Valid"]);
+        });
+
         it("derives isRecurring from the rule when the two disagree", async () => {
             // The two fields are redundant; trusting the flag over the rule
             // lets a chip render as recurring while its occurrences collapse
@@ -466,7 +492,7 @@ Pulaski County High School is coming to tour the Ware Lab and we need a few volu
             });
         });
 
-        it.each([
+        it.each<[string, string?]>([
             // Bolded emphasis.
             ["This event is completely optional."],
             ["This event is completely optional.", "Pulaski County High School is coming to tour."],
@@ -477,8 +503,8 @@ Pulaski County High School is coming to tour the Ware Lab and we need a few volu
             ["Lavery Hall 335"],
             ["Newman Library"],
             ["1830 Alumni Mall"],
-        ])("treats unlabeled bold %j as having no location", (span) => {
-            const desc = `**${span}**\n\nCome help out.`;
+        ])("treats unlabeled bold %j as having no location", (span, body = "Come help out.") => {
+            const desc = `**${span}**\n\n${body}`;
             const result = extractLocationFromDescription(desc);
             expect(result.location).toBeNull();
             expect(result.description).toBe(desc);
