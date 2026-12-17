@@ -731,6 +731,13 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
   setting.** Omit it to use `DEFAULT_OFFICERS_CHANNEL_ID` in `src/audience.ts`;
   a **blank** value means "no officer channel", which makes the Worker serve
   **nothing** (fail-closed) rather than guess. Verify it with `/audiences`.
+- `ARCHIVE_CHANNEL_ID` - the officer-only TEXT channel holding the durable event
+  archive; see "The archive channel". Production value `1577180088313839707`.
+  Unset or blank means the feature is off: no seeding, no cron reconcile, and the
+  Worker behaves exactly as before. Public config, not a secret: a channel id is
+  not a capability, and the channel's permission overwrites are what keep it
+  officer-only. It holds public AND officer events, which is safe only because
+  the channel itself is officer-only.
 - `DRIVE_GALLERY_FOLDER_ID` - id of the Drive folder whose images make up
   `/gallery`. See "Gallery: images from Google Drive".
 - `GOOGLE_SERVICE_ACCOUNT_EMAIL` - the service account's `client_email`. Not a
@@ -1075,10 +1082,38 @@ rewritten in the new shape on first use instead of being dropped.
 
 WARNING: **When `ARCHIVE_CHANNEL_ID` is set AND the channel has been seeded, the
 Discord channel is the AUTHORITY for the event history and `events:v2` is just a
-cache.** The reason is that a single KV value holding the entire history had no
-second copy: one bad write, a lost key, or a shape change destroyed it
-permanently. This section is the operational summary; the design rationale is in
-`docs/superpowers/specs/2026-11-30-discord-archive-channel-design.md`.
+cache.**
+
+### Why the channel is the authority
+
+The event history used to live in a single KV value rewritten in full on every
+cache miss. One bad write, a lost key, or a shape change destroyed it
+permanently, with no second copy. The channel is now the durable store and KV is
+demoted to a cache that is explicitly derived, disposable, and never a source of
+truth: losing KV costs one channel read, not the history.
+
+Choices that are deliberate:
+
+- **One officer-only channel holds everything** (public and officer events
+  alike). The channel's own permission overwrites are the access control, so
+  there is no second channel to misconfigure and no "which archive" decision.
+- **YAML is display, JSON is storage.** See "What it looks like".
+- **No tombstones.** A deleted event disappears from the channel, cache, and
+  calendar; deleting does not linger as "was here" history.
+- **No stale-cache resurrection.** The channel is the authority on a cold read,
+  so a deleted event cannot come back from a cache copy.
+- **A cache write failure is not data loss.** It costs a refetch; a failed
+  channel read modifies nothing. The channel is never touched on a fresh cache
+  hit, so the normal read path stays purely KV.
+- **The unseeded channel is inert.** Deploying before seeding, pointing at the
+  wrong channel, or dying halfway through a seed cannot present an empty channel
+  as "no history".
+
+Rejected alternatives: an append-only channel journal (KV would stay the sole
+authority, so the wipe-on-bad-write failure remained); dropping KV entirely so
+every page view hits Discord (latency and rate limits); keeping KV as a fallback
+authority; storing records as YAML; and archiving officer events into a channel
+anyone can read.
 
 ### What it looks like
 
@@ -1101,7 +1136,16 @@ something parser-dependent. On the only copy of the team's history that is a
 data-loss vector, so the machine-readable half is JSON. Officers read the YAML.
 
 Messages without the marker are never edited or deleted, so the channel can be
-used for conversation.
+used for conversation. The `v1` suffix versions the format, so a future change is
+detectable rather than silently misparsed.
+
+Message order in the channel is not significant: display order comes from the
+event data, so a message never needs to be moved or reposted to correct it.
+
+A reconcile compares the canonical JSON record (keys sorted recursively, exact
+string equality -- no hash) and edits a message only when that record differs.
+The human-readable YAML block is excluded from the comparison, so tidying it does
+not trigger a rewrite.
 
 ### The three safety rules
 
@@ -1135,10 +1179,11 @@ These are enforced in `worker/src/archiveSync.ts` and asserted in
    ```
 
    The seed computes the target set from KV + Discord's live list + the audit
-   log, posts the missing events, then reads the channel back and compares ids
-   exactly. It only sets the seeded flag if they match. It is idempotent and
-   resumable: running it again posts only what is missing. It never deletes and
-   never truncates.
+   log (never from KV alone, which may be stale), posts the missing events, then
+   verifies against the writes Discord confirmed (a read-back can only add ids,
+   never subtract them). It only sets the seeded flag if every target event is
+   confirmed. It is idempotent and resumable: running it again posts only what
+   is missing. It never deletes and never truncates.
 5. Verify: `curl /archive/health` should report `authoritative: true`.
 
 ### Operations
@@ -1206,6 +1251,43 @@ after the fact.
   intended: the channel is the truth. The one thing the next reconcile will undo
   is deleting the message of an event Discord still lists.
 
+### Retention and the channel
+
+`RETENTION_DAYS` and the `MAX_ARCHIVED_EVENTS` safety ceiling still apply and
+now prune the authority rather than a copy. When `mergeArchive` drops an event
+for age or the ceiling, the diff also deletes its channel message, so the two
+stores never disagree. The promise is unchanged: history is kept indefinitely
+unless retention is explicitly configured; the channel neither extends nor
+shortens that window.
+
+### Failure behavior
+
+- **Archive channel unreadable:** serve the cache if it has anything, log, and
+  modify nothing. A failed read is not an empty archive.
+- **Channel write fails after a good read:** serve the merged read result; the
+  cron records the warning in `archive:status:v1` `lastError`, and the next
+  reconcile retries because the message is still missing while the merged record
+  says it should exist.
+- **Unparseable message (marker present, but no readable JSON record):** kept
+  out of the merge, never treated as "this event does not exist". When the read
+  demonstrably works and a recorded message id is missing or unreadable, the
+  reconciler repairs it by deleting the unreadable message and re-posting the
+  event in the current format. An empty channel read never triggers repair, since
+  that means "the bot cannot read the channel", not "every message is broken".
+- **Discord's event list unavailable:** the cron skips the run and records
+  `discord events unavailable` in `lastError`. Requests with a fresh cache entry
+  still serve; a stale cache read surfaces the upstream failure as a 502.
+- **Everything cold and no archive channel configured:** 502, as before.
+
+### KV's role
+
+The key (`events:v2`), write budget, and freshness logic are unchanged. What
+changed is status: the value is derived, so `parseCacheEntry` returning null
+costs one channel read rather than the entire history. A cache write that fails
+costs a refetch on the next request, not an event. A fresh cache hit makes no
+Discord call at all; a stale/cold read (when the channel is seeded and audience
+is configured) runs the reconcile and rebuilds the cache from the channel.
+
 ### Troubleshooting
 
 | Symptom | Cause |
@@ -1255,7 +1337,7 @@ budget.
 ### The archive channel adds ~192 writes/day
 
 `ARCHIVE_CHANNEL_ID` makes the Discord channel the authoritative record and
-demotes `events:v2` to a cache. That adds NO writes to the read path -- the
+demotes `events:v2` to a cache. That adds NO KV writes to the read path -- the
 channel is still read only on a miss, and the cache write count is unchanged.
 
 It does add two scheduled writes, both on the 15-minute cron rather than on a
