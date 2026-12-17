@@ -19,6 +19,20 @@ if (typeof globalThis.TextDecoder === "undefined") {
 // `@jest-environment node` docblock (the Worker route tests). Touching
 // `window` unguarded there throws `ReferenceError: window is not defined`
 // before a single test runs.
+// jsdom does not implement PointerEvent, so fireEvent.pointerDown falls back
+// to a bare Event that drops clientX/clientY/pointerType. A tiny MouseEvent
+// subclass restores the fields the games' pointer handlers read.
+if (typeof window !== "undefined" && typeof window.PointerEvent === "undefined") {
+    class PointerEventPolyfill extends window.MouseEvent {
+        pointerType: string;
+        constructor(type: string, init: PointerEventInit = {}) {
+            super(type, init);
+            this.pointerType = init.pointerType ?? "";
+        }
+    }
+    window.PointerEvent = PointerEventPolyfill as unknown as typeof PointerEvent;
+}
+
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
     window.matchMedia = (query: string) => ({
         matches: false,

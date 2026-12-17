@@ -4083,14 +4083,33 @@
     /* --- Minesweeper ------------------------------------------------------ */
 
     .minesweeper {
-        /* Nine cells across; sized so a desktop window gets a substantially
-           larger grid than the old fixed 32px cells. The floor is the old
-           mobile size. */
-        --ms-cell: clamp(1.625rem, min(4.6vw, 6vh), 4rem);
+        /* Cells are sized from the column count (set inline as --ms-cols by
+           the component per difficulty: 9, 16, or 30) so a 30-column Expert
+           board still fits a desktop window without page overflow. 88vw is the
+           available width on a phone; 6vh keeps a tall grid on-screen. */
+        --ms-cell: clamp(1.25rem, min(calc(88vw / var(--ms-cols, 9)), 6vh), 4rem);
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 0.75rem;
+    }
+
+    .minesweeper__difficulties {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 0.375rem;
+        justify-content: center;
+        border: 0;
+        margin: 0;
+        padding: 0;
+    }
+
+    /* The board wrapper contains horizontal scrolling for a wide Expert grid
+       on a narrow screen rather than letting it push the page sideways. */
+    .minesweeper__board-wrap {
+        max-width: 100%;
+        overflow-x: auto;
+        padding: 2px;
     }
 
     .minesweeper__header {
@@ -4127,13 +4146,14 @@
 
     .minesweeper__grid {
         display: grid;
-        grid-template-columns: repeat(9, var(--ms-cell));
+        grid-template-columns: repeat(var(--ms-cols, 9), var(--ms-cell));
         gap: 2px;
         padding: 0.375rem;
         background-color: var(--color-cardborder);
         border: 2px solid var(--color-cardborder);
         border-radius: 0.5rem;
         width: fit-content;
+        margin: 0 auto;
     }
 
     .minesweeper__cell {
@@ -4172,10 +4192,30 @@
         color: #fff;
     }
 
+    /* The mine the player actually hit, shown brighter than the other
+       revealed mines. */
+    .minesweeper__cell--exploded {
+        background-color: var(--vt-impactOrange);
+        border-color: var(--vt-impactOrange);
+        color: #fff;
+    }
+
     .minesweeper__cell--flagged {
         background-color: var(--vt-burntOrange);
         border-color: var(--vt-burntOrange);
         color: #fff;
+    }
+
+    /* A flag that turned out to be on a safe cell (revealed after a loss). */
+    .minesweeper__cell--wrong-flag {
+        background-color: var(--color-cardborder);
+        border-color: var(--color-cardborder);
+        color: var(--color-hovercolor);
+    }
+
+    .minesweeper__icon--wrong {
+        opacity: 0.55;
+        text-decoration: line-through;
     }
 
     /* Number colors for revealed cells, following the classic 1-blue, 2-green,
