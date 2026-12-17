@@ -165,6 +165,13 @@ describe("WordGuess component", () => {
         expect(screen.getByText("Backspace")).toBeDefined();
     });
 
+    test("renders a native text input for mobile guesses", () => {
+        render(<WordGuess />);
+        const input = screen.getByRole("textbox", { name: "Enter a five-letter guess" });
+        fireEvent.change(input, { target: { value: "ab!ck" } });
+        expect(input).toHaveValue("ABCK");
+    });
+
     test("Enter on focused Backspace does not submit the guess", () => {
         render(<WordGuess />);
         fireEvent.keyDown(window, { key: "A" });
@@ -317,6 +324,7 @@ describe("WordGuess upgrade UI", () => {
         expect(row.textContent).toContain("M");
         expect(row.textContent).toContain("Enter");
         expect(row.textContent).toContain("Backspace");
+        expect(row.children).toHaveLength(9);
     });
 
     test("winning persists stats and reveals Copy result alongside Play again", () => {

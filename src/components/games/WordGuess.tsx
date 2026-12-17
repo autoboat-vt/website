@@ -407,6 +407,35 @@ export default function WordGuess() {
             <p className="word-guess__message" role="status" aria-live="polite">
                 {message}
             </p>
+            <input
+                className="word-guess__input"
+                type="text"
+                inputMode="text"
+                enterKeyHint="enter"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                maxLength={WORD_LENGTH}
+                value={draft}
+                aria-label="Enter a five-letter guess"
+                placeholder="Tap to type"
+                onChange={(event) => {
+                    setDraft(
+                        event.target.value
+                            .replace(/[^a-z]/gi, "")
+                            .toUpperCase()
+                            .slice(0, WORD_LENGTH),
+                    );
+                    setMessage("");
+                }}
+                onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                        event.preventDefault();
+                        submit();
+                    }
+                }}
+                disabled={finished}
+            />
             <div className="word-guess__keyboard">
                 {KEY_ROWS.map((row) => (
                     <div key={row} className="word-guess__keys">

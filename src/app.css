@@ -3552,13 +3552,36 @@
         text-align: center;
     }
 
+    .word-guess__input {
+        display: none;
+        width: min(100%, 18rem);
+        height: 3rem;
+        box-sizing: border-box;
+        border: 1px solid var(--color-cardborder);
+        border-radius: 0.375rem;
+        background-color: var(--color-card);
+        color: var(--color-fontcolor);
+        padding: 0 0.75rem;
+        font-family: var(--font-heading);
+        font-size: 1rem;
+        font-weight: 700;
+        text-align: center;
+        text-transform: uppercase;
+    }
+
+    .word-guess__input::placeholder {
+        color: var(--color-hovercolor);
+        text-transform: none;
+    }
+
     .word-guess__keyboard {
         display: flex;
         flex-direction: column;
         gap: 0.375rem;
         width: 100%;
-        /* Fits down to 320px viewports cleanly while expanding smoothly on desktop. */
-        max-width: min(100%, clamp(20rem, 42vw, 34rem));
+        /* Fits down to 320px viewports cleanly while matching the desktop
+           keyboard scale of the reference. */
+        max-width: min(100%, 62rem);
     }
 
     .word-guess__keys {
@@ -3573,11 +3596,10 @@
         place-items: center;
         flex: 1 1 0;
         min-width: 0;
-        max-width: clamp(2.25rem, 2.8vw, 2.625rem);
-        height: clamp(2.5rem, 4.4vh, 3.125rem);
+        height: clamp(3.125rem, 7vh, 6rem);
         padding: 0 0.25rem;
         font-family: var(--font-heading);
-        font-size: clamp(0.75rem, 1.4vw, 1.125rem);
+        font-size: clamp(0.75rem, 1.4vw, 1.25rem);
         font-weight: 700;
         text-transform: uppercase;
         color: var(--color-fontcolor);
@@ -3616,8 +3638,25 @@
     .word-guess__key--wide {
         flex: 1.55 1 0;
         min-width: 0;
-        max-width: 4.5rem;
-        font-size: clamp(0.6875rem, 1.15vw, 0.95rem);
+        max-width: 9.375rem;
+        font-size: clamp(0.6875rem, 1.15vw, 1.125rem);
+    }
+
+    @media (max-width: 499px) {
+        .word-guess__input {
+            display: block;
+        }
+
+        .word-guess__keyboard {
+            display: none;
+        }
+
+        .word-guess__key--wide {
+            max-width: none;
+            padding-inline: 0;
+            font-size: 0.4375rem;
+            overflow: hidden;
+        }
     }
 
     .word-guess__toolbar {
