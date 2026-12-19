@@ -3,23 +3,28 @@
 Cloudflare Worker that proxies Discord's guild scheduled-events REST API for the
 AutoBoat website calendar. The website is a fully static S3 site, so the bot
 token cannot live in its bundle -- this Worker holds it server-side and serves
-a normalized JSON list of events from a KV cache that doubles as a short
-archive, so events survive Discord forgetting them.
+a normalized JSON list of events from a Cloudflare D1 database (`EVENTS_DB`)
+that holds both the live events and the history, so events survive Discord
+forgetting them.
 
 ```
-website (browser)
-    |  GET https://<worker>.workers.dev/events          <- public events only
-    v
+website (browser)                           calendar clients (Google/Apple/Outlook)
+    |  GET https://<worker>.workers.dev/events     |  GET .../calendar.ics
+    v                                              v
 Cloudflare Worker (this repo, `worker/`)
-    |  KV get "events:v2"  <- { fetchedAt, events }, the FULL set, all audiences
-    |                        fresh while now - fetchedAt < CACHE_TTL_SECONDS
-    |  KV put "events:v2"  (on a STALE read)  <- ONE write per miss (write budget!)
-    |                        NO expiry by default (retention is unbounded)
+    |  loadEventStore(env.EVENTS_DB) -> one D1 batch: state + events + pending vanished
+    |  fresh (now - store_state.fetched_at < CACHE_TTL_SECONDS) -> serve, X-Cache: HIT, 0 writes
     |  stale -> GET https://discord.com/api/v10/guilds/<guild_id>/scheduled-events?with_user_count=true
     |           Authorization: Bot ${DISCORD_BOT_TOKEN}
-    |           normalize -> MERGE over the stored events -> write
+    |           GET .../audit-logs?action_type=102  (best-effort deletions)
+    |           normalize -> MERGE over the stored events -> D1 diff write (ctx.waitUntil)
     v
-Discord API
+Cloudflare D1 (EVENTS_DB, database "autoboat-events")
+    tables: events, store_state, pending_vanished
+
+cron */15 -> reconcileEventStore(env): live + paged audit from persisted watermark,
+             two-read vanished rule, diff write + state
+cron */5  -> gallery sync (Google Drive -> R2, KV manifest; EVENTS_KV is gallery-only)
 
 (separately: GET /audiences -> GET .../channels, live and uncached)
 ```
@@ -27,18 +32,19 @@ Discord API
 RETENTION. Discord's list endpoint returns only `SCHEDULED`/`ACTIVE` events,
 and both `COMPLETED` and `CANCELED` are terminal -- so an event disappears from
 the API the moment it ends. A plain cache would forget it immediately. Each
-refresh therefore merges the fresh events OVER the stored ones, keeping every
-event Discord has stopped reporting. **Retention is unbounded: every event the
-Worker has ever seen is kept.** That is what keeps past events on the calendar;
-nothing on the website filters them. Set `RETENTION_DAYS` to opt into pruning.
+refresh therefore merges the fresh events OVER the stored ones in D1, keeping
+every event Discord has stopped reporting. **Retention is unbounded: every
+event the Worker has ever seen is kept.** That is what keeps past events on the
+calendar; nothing on the website filters them. Set `RETENTION_DAYS` to opt
+into pruning.
 
 DELETION is the one exception. The list endpoint cannot tell a finished event
 from a deleted one, but the guild audit log can: an entry of action type 102
-(`GUILD_SCHEDULED_EVENT_DELETE`) names the deleted event's id. Each refresh also
-reads `GET .../audit-logs?action_type=102` and drops those ids from the
-archive, so deleting an event in Discord removes it from the calendar. The
-audit read is best-effort and costs no extra KV write; if it fails the archive
-keeps everything, exactly as before.
+(`GUILD_SCHEDULED_EVENT_DELETE`) names the deleted event's id. Each refresh and
+the 15-minute cron also read `GET .../audit-logs?action_type=102` and drop
+those ids from the store, so deleting an event in Discord removes it from the
+calendar. The audit read is best-effort; if it fails the store keeps
+everything, exactly as before.
 
 ## Routes
 
@@ -63,9 +69,11 @@ keeps everything, exactly as before.
 | `GET /manage/gallery/order`      | The visible photos, in their current display order. **Officers only.**                                                   |
 | `PUT /manage/gallery/order`      | Sets the display order. **Officers only.**                                                                               |
 | `POST /manage/gallery/sync`      | Forces a Drive sync. Token-gated, for CI or an operator.                                                                 |
-| `GET /archive/health`            | Archive diagnostics: is the channel configured, seeded, and authoritative. Public, read-only, no event data.             |
-| `POST /manage/archive/seed`      | Moves the current history into the archive channel and sets the seeded flag. **Officers only.** Idempotent.              |
-| `POST /manage/archive/reconcile` | Runs the cron's reconcile on demand. **Officers only.**                                                                  |
+
+NOTE: The old archive-channel routes (`GET /archive/health`, `POST /manage/archive/seed`,
+`POST /manage/archive/reconcile`) were removed when the event store moved to D1. Requests
+to those paths now return 404 `{"error":"not found"}`. There is no HTTP replacement: use
+`bun run events:status` and the Worker logs (see "Event store (D1)").
 
 ### `GET /telemetry/metrics`
 
@@ -131,7 +139,7 @@ occurrence, so the event object only describes the NEXT meeting. The series'
 original anchor is `recurrence_rule.start`; the Worker ships the earlier of the
 two as `seriesStart` and both consumers use it as the RRULE's `dtstart`. Without
 that, expanding the rule generates only future occurrences and every past meeting
-disappears -- which is a rendering bug, not a retention one, so the archive
+disappears -- which is a rendering bug, not a retention one, so the store
 cannot compensate. If past events are missing again, check `seriesStart` first.
 
 ### The login callback is length-limited
@@ -163,8 +171,8 @@ it is served, like a `Cancelled:` note. See
 `.github/instructions/discord-events.instructions.md` for the full rules.
 
 To stop a series by hand in Discord, edit the description and add a
-`Stop-On: <date>` line; no redeploy is needed (the cache refreshes on its TTL,
-and the archive reconcile follows).
+`Stop-On: <date>` line; no redeploy is needed (the store refreshes on its TTL,
+and the cron reconcile follows).
 
 ### Why only officers
 
@@ -296,9 +304,13 @@ What a delete does:
 - Calls `DELETE /guilds/{guild}/scheduled-events/{id}` with the **bot's** token,
   tagging the request with an `X-Audit-Log-Reason` so the deletion is legible in
   the server's audit log.
-- Drops the event from the KV archive immediately, so the calendar (and the
-  `.ics` feed) stop serving it on the next request rather than after a refresh.
-- Leaves the archive's `fetchedAt` alone. Removing one row does not make the rest
+- Removes the event's row from the D1 event store immediately (`deleteEvent`), so
+  the calendar (and the `.ics` feed) stop serving it on the next request rather
+  than after a refresh. The write is skipped unless `EVENTS_DB` is bound, the
+  store is seeded, and the audience config is valid; a D1 failure is logged and
+  never changes the response -- the next reconcile repairs the store (the audit
+  log also names the deleted id).
+- Leaves `store_state.fetched_at` alone. Removing one row does not make the rest
   newer, and bumping it would delay the refresh that would reveal other changes.
 
 WARNING: A **recurring** event is a single Discord record, so deleting it removes
@@ -382,16 +394,17 @@ a different app fails identically.
   discarded. It is never stored, logged, or returned to the browser.
 - The permission decision is carried in the signed token (`canCreateEvents`),
   so demoting someone takes effect within the token's 2-hour lifetime.
-- Session tokens are **stateless** -- login costs zero KV writes, which matters
-  against the free tier's 1,000 writes/day. A successful event create costs one
-  write (the archive merge) so the new event is visible immediately; a delete
-  costs one write to drop the id from the archive, for the same reason.
+- Session tokens are **stateless** -- login costs zero D1 or KV writes. A
+  successful event create upserts one row (`upsertEvent`) and a delete removes
+  one (`deleteEvent`), each under the seeded + audience-configured gate, so the
+  new event is visible immediately; a D1 failure is logged and repaired by the
+  next reconcile.
 - Editing events stays in Discord. Deletion is available from both places: the
   website's `DELETE /manage/events/{id}` and the Discord client. Both converge
-  on the same archive, so the calendar cannot disagree with itself. A delete
-  made from the website removes the id from the archive directly instead of
-  waiting for the audit-log read, which is best-effort and may be unavailable
-  when the bot lacks `VIEW_AUDIT_LOG`.
+  on the same D1 store, so the calendar cannot disagree with itself. A delete
+  made from the website removes the row directly instead of waiting for the
+  audit-log read, which is best-effort and may be unavailable when the bot
+  lacks `VIEW_AUDIT_LOG`.
 
 ### Filtering by subteam (`?channels=`)
 
@@ -413,8 +426,8 @@ subscription feed, so a user can subscribe to just their subteam.
 - The **audience filter still runs first**, so `?channels=<officer-channel>` on
   the public route returns nothing -- the parameter cannot be used to reveal
   officer events.
-- Filtering is applied after the cache read, so it costs **no extra KV writes**.
-  Do not move it into the cache path.
+- Filtering is applied after the store read, so it costs **no extra D1 queries
+  or writes**. Do not move it into the store path.
 
 On the website only **subteam** channels are filterable. General member events
 are always shown, and officer events are always shown on the page that reaches
@@ -528,7 +541,7 @@ link it from any public page.
     - Paste it into `wrangler.jsonc` under `vars.DISCORD_GUILD_ID` (this is
       public config, NOT a secret -- anyone in the server can see it).
 
-4. **Create the KV namespace.**
+4. **Create the KV namespace (gallery keys only).**
 
     In this directory:
 
@@ -542,6 +555,10 @@ link it from any public page.
 
     Copy the two `id` values from the output into `wrangler.jsonc`, replacing
     the `REPLACE_ME_KV_ID` / `REPLACE_ME_KV_PREVIEW_ID` placeholders.
+
+    NOTE: `EVENTS_KV` is bound for **gallery keys only** (`gallery:manifest:v1`,
+    `gallery:hidden:v1`, `gallery:order:v1`). The event store lives in D1 -- see
+    "Event store (D1) setup" below for the `EVENTS_DB` database.
 
 5. **Store the bot token as a secret.**
 
@@ -557,35 +574,35 @@ link it from any public page.
     DISCORD_BOT_TOKEN=<your-token-here>
     ```
 
+6. **Create the D1 database and apply migrations.** See "Event store (D1) setup"
+   below -- the Worker cannot serve events until `EVENTS_DB` is bound and the
+   migrations under `worker/migrations/` have been applied.
+
 ### Granting a permission to an already-invited bot
 
-The bot needs **five** permissions now (two for events + three for the archive
-channel), and re-opening the invite URL is NOT how you add one to a server that
-already has the bot:
+The bot needs **two** permissions for events (`VIEW_CHANNEL` + `VIEW_AUDIT_LOG`),
+and re-opening the invite URL is NOT how you add one to a server that already
+has the bot:
 
-| Permission             | Value             | Needed for                                              |
-| ---------------------- | ----------------- | ------------------------------------------------------- |
-| `VIEW_CHANNEL`         | 1024 (`1 << 10`)  | reading scheduled events and the audit log              |
-| `VIEW_AUDIT_LOG`       | 128 (`1 << 7`)    | seeing that an event was deleted (vs. merely finishing) |
-| `READ_MESSAGE_HISTORY` | 65536 (`1 << 16`) | reading the archive channel back                        |
-| `SEND_MESSAGES`        | 2048 (`1 << 11`)  | posting events into the archive channel                 |
-| `MANAGE_MESSAGES`      | 8192 (`1 << 13`)  | editing archive posts, and removing deleted events      |
+| Permission       | Value            | Needed for                                              |
+| ---------------- | ---------------- | ------------------------------------------------------- |
+| `VIEW_CHANNEL`   | 1024 (`1 << 10`) | reading scheduled events and the audit log              |
+| `VIEW_AUDIT_LOG` | 128 (`1 << 7`)   | seeing that an event was deleted (vs. merely finishing) |
 
-Combined: **77824** (1152 + 66688).
+Combined: **1152** (`1024 + 128`). The bot also needs `MANAGE_EVENTS` to create
+and delete events from the website (see "Configuring it" step 4).
+
+NOTE: The bot no longer needs the archive-channel message permissions
+(`READ_MESSAGE_HISTORY`, `SEND_MESSAGES`, `MANAGE_MESSAGES`). Those were only
+for the retired Discord archive channel; the event history now lives in D1.
+They can be left granted or removed, and no code path uses them.
 
 WARNING: **The invite URL sets permissions only on FIRST invite.** If the bot is
 already in the server, re-opening
-`https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot&permissions=77824`
+`https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot&permissions=1152`
 does nothing -- it redirects to the app's page with no error and grants nothing.
 This is the trap: it looks like it worked, and the audit read then fails
-silently (the archive just keeps deleted events as history).
-
-The three archive permissions apply to the channel too, and the simplest way to
-grant them is the channel's own permission overwrite: give the bot's role
-`View Channel`, `Read Message History`, `Send Messages` and `Manage Messages`
-there. They can live on the bot's server-wide role instead, but the channel is
-officer-only anyway, so scoping them to it keeps the bot from being able to post
-in unrelated channels.
+silently (deleted events stay as history).
 
 To update an existing install, use the **bot's auto-created role**:
 
@@ -619,8 +636,13 @@ Cloudflare Worker logs for the audit request's status.
 
 ## Local development
 
+The event store is D1, so apply the migrations to the local persisted database
+before starting `wrangler dev` (otherwise every event route returns 502 because
+the tables do not exist):
+
 ```bash
 bun install
+npx wrangler d1 migrations apply autoboat-events --local
 npx wrangler dev          # starts on http://localhost:8787
 curl http://localhost:8787/events | jq .
 curl http://localhost:8787/calendar.ics
@@ -628,6 +650,18 @@ curl http://localhost:8787/calendar.ics
 
 For the website to hit the local Worker, start it with
 `VITE_EVENTS_URL=http://localhost:8787 bun run dev` from the website root.
+
+The local D1 starts empty and unseeded, so reads serve live Discord events with
+`X-Cache: MISS` without persisting until you seed it locally (from `worker/`):
+
+```bash
+bun run events:seed -- --local --dry-run   # preview counts against local state
+bun run events:seed -- --local             # seed the local persisted database
+bun run events:status -- --local           # status of the local database
+```
+
+`--local` turns off wrangler remote bindings and uses `worker/.wrangler/state/v3`,
+the same directory `wrangler d1 migrations apply --local` writes to.
 
 ## Deploy
 
@@ -708,18 +742,22 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
     looks like an outage rather than a CORS rejection. The website now names the
     blocked origin in the error message, which is the fastest way to see which
     entry is missing.
-- `CACHE_TTL_SECONDS` - how long a cached payload is considered fresh, in
-  seconds. **180** (3 minutes), and must stay at or above it (see "KV write
-  budget"). This is the refetch rate, not the key's lifetime.
-  Also advertised to calendar clients as the `.ics` refresh interval.
+- `CACHE_TTL_SECONDS` - how long the stored event set is considered fresh, in
+  seconds. **180** (3 minutes), and must stay at or above it: it governs the
+  Discord refetch cadence and D1 write frequency, and a too-short TTL turns
+  every read into a miss against Discord's rate-limited endpoint. Freshness
+  lives in `store_state.fetched_at` (not a KV key expiry) -- a fresh read makes
+  zero Discord calls and zero D1 writes. Also advertised to calendar clients as
+  the `.ics` refresh interval.
 - `RETENTION_DAYS` - **optional**, and left unset by default, which keeps
-  **every** event forever. Set it to prune archived events older than N days.
-  Discord returns only `SCHEDULED`/`ACTIVE` events, so the archive is what makes
-  past events visible at all. It does **not** affect the KV write budget (the
-  miss rate is set by `CACHE_TTL_SECONDS`); it only bounds how much history is
-  kept. Total history is bounded regardless by `MAX_ARCHIVED_EVENTS`.
-  A malformed value keeps everything rather than falling back to a cutoff, since
-  discarding history is unrecoverable.
+  **every** event forever. Set it to prune stored events older than N days.
+  Discord returns only `SCHEDULED`/`ACTIVE` events, so the D1 store is what
+  makes past events visible at all. It does **not** affect the KV write budget
+  or the D1 write rate (the miss rate is set by `CACHE_TTL_SECONDS`); it only
+  bounds how much history is kept. Total history is bounded regardless by
+  `MAX_ARCHIVED_EVENTS` in `src/archive.ts`. A malformed value keeps everything
+  rather than falling back to a cutoff, since discarding history is
+  unrecoverable.
 - `CALENDAR_NAME` - display name for the `.ics` feed. Default
   "AutoBoat at Virginia Tech". The `/officers/calendar.ics` route defaults to
   "AutoBoat Officers" instead.
@@ -727,17 +765,34 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
   setting.** Omit it to use `DEFAULT_OFFICERS_CHANNEL_ID` in `src/audience.ts`;
   a **blank** value means "no officer channel", which makes the Worker serve
   **nothing** (fail-closed) rather than guess. Verify it with `/audiences`.
-- `ARCHIVE_CHANNEL_ID` - the officer-only TEXT channel holding the durable event
-  archive; see "The archive channel". Production value `1577180088313839707`.
-  Unset or blank means the feature is off: no seeding, no cron reconcile, and the
-  Worker behaves exactly as before. Public config, not a secret: a channel id is
-  not a capability, and the channel's permission overwrites are what keep it
-  officer-only. It holds public AND officer events, which is safe only because
-  the channel itself is officer-only.
 - `DRIVE_GALLERY_FOLDER_ID` - id of the Drive folder whose images make up
   `/gallery`. See "Gallery: images from Google Drive".
 - `GOOGLE_SERVICE_ACCOUNT_EMAIL` - the service account's `client_email`. Not a
   secret; it is the address the folder is shared with.
+
+Bindings in `worker/wrangler.jsonc` (not `vars`):
+
+- `EVENTS_DB` (D1) - the authoritative event store. `database_name` is
+  `autoboat-events`; `migrations_dir` is `migrations` (the SQL files under
+  `worker/migrations/`, starting with `0000_create_event_store.sql`);
+  `database_id` is the placeholder `REPLACE_ME_D1_DATABASE_ID` until you run
+  `npx wrangler d1 create autoboat-events` and paste the printed id.
+  `preview_database_id` is omitted until a separate preview database exists.
+  `remote: true` lets the operator script (`events:seed` / `events:status`)
+  reach the production database through wrangler's platform proxy. The binding
+  name MUST stay `EVENTS_DB` (`src/test/worker/eventStoreConfig.test.ts` and
+  `src/test/worker/galleryConfig.test.ts` fail if it drifts).
+- `EVENTS_KV` (KV) - bound for **gallery keys only** (`gallery:manifest:v1`,
+  `gallery:hidden:v1`, `gallery:order:v1`). The legacy `events:v2` value is
+  read only by the one-time seed (`events:seed`) and is not read or written by
+  event routes; delete it after verification if you want. See "KV write
+  budget".
+- `GALLERY_BUCKET` (R2) - mirrored gallery image bytes, see "Gallery: images
+  from Google Drive".
+
+NOTE: All event-store state lives in the D1 `store_state` row (`seeded`,
+`seeded_at`, `fetched_at`, `audit_watermark`, `last_reconcile`, `last_error`)
+plus `pending_vanished`; there are no event-state KV keys.
 
 Set via `wrangler secret put` (secret, never committed):
 
@@ -992,25 +1047,27 @@ NOTE: The page to return to also travels inside the signed `state` (as `ret`), a
 - Handles `GET /events` (JSON) and `GET /calendar.ics` (iCalendar feed),
   plus `OPTIONS` preflight for both. Everything else 404s. Trailing slashes
   are ignored, so `/events/` and `/calendar.ics/` work too.
-- Both routes share one KV cache via a common `loadEvents()` helper, so the
-  JSON payload and the feed can never disagree. The value is an archive
-  (`{ fetchedAt, events }`) holding the **full** event set; each route filters
-  in memory. See "Event retention" below for why it is an archive and not a
-  plain cache.
+- All four event routes share one D1 store via a common `refreshEventStore()`
+  helper (`worker/src/eventStoreSync.ts`), so the JSON payload and the feed can
+  never disagree. `loadEventStore` reads the **full** event set in one D1 batch
+  (state + events + pending vanished); each route filters in memory. See
+  "Event retention" below.
 - While `OFFICERS_CHANNEL_ID` is blank the Worker serves **no** events and
   reports `X-Audience-Configured: false`. It cannot tell an officer event from a
   public one in that state, so serving the public calendar would publish the
-  officer one. The KV event write is skipped too, so a poisoned cache cannot
-  outlive the misconfiguration.
-- Discord upstream failures produce a generic `502` with the CORS headers
-  intact. The bot token is never included in responses, logs, or error bodies.
-- KV writes are fire-and-forget via `ctx.waitUntil` so the response isn't
-  blocked on the write.
-- The KV read uses `cacheTtl` equal to the cache TTL -- this keeps KV reads
-  served from the Cloudflare edge cache between refreshes.
-- `X-Cache: HIT` means the stored entry was still fresh (`now - fetchedAt <
-  CACHE_TTL_SECONDS`), not merely that the key existed. The key outlives the
-  cache TTL by design.
+  officer one. The D1 event write is skipped too, so a misclassified history
+  cannot outlive the misconfiguration.
+- Discord upstream failures (and a missing `EVENTS_DB` or D1 query error)
+  produce a generic `502` with the CORS headers intact. The bot token is never
+  included in responses, logs, or error bodies. A stored history is never blanked
+  by an upstream failure.
+- D1 writes after a stale read are fire-and-forget via `ctx.waitUntil` so the
+  response isn't blocked on the write; a persist failure is logged, the response
+  still carries the merged events, and `fetched_at` is not advanced so the next
+  read retries.
+- `X-Cache: HIT` means the stored `store_state.fetched_at` was still fresh
+  (`now - fetched_at < CACHE_TTL_SECONDS`), not merely that rows exist. An
+  unseeded store never advances `fetched_at`, so it always reads `MISS`.
 
 ## Event retention
 
@@ -1022,7 +1079,7 @@ completes at its end time). A cache that mirrors that list therefore forgets
 every meeting as soon as it happens.
 
 `src/archive.ts` closes the gap. On each refresh the freshly fetched events
-are merged over the stored ones:
+are merged over the stored ones in the D1 event store:
 
 1. **Fresh wins** -- an event still in Discord's list is taken verbatim, since
    its name, description, or start time may have changed.
@@ -1035,12 +1092,12 @@ are merged over the stored ones:
    read (or a bot without `VIEW_AUDIT_LOG`) yields an empty set, which restores
    the default keep-everything behavior.
    This covers the `.ics` feeds as well as the JSON routes, because all four
-   call the same `loadEvents`; the merge happens once, before either route
-   filters.
+   call the same `refreshEventStore`; the merge happens once, before either
+   route filters.
 3. **Every other event that fell out of the list is kept** -- this is unbounded
    by default. It is deliberately unconditional, because the list endpoint drops
    an event for two reasons (it completed, or it was removed) and cannot tell
-   them apart, so without an audit signal the archive keeps both.
+   them apart, so without an audit signal the store keeps both.
     - an event that had **ended** is marked `completed`, so the calendar renders
       it as history;
     - an event that had **not ended** keeps its status, since marking it
@@ -1050,168 +1107,241 @@ are merged over the stored ones:
    can neither be reasoned about nor aged out.
 5. **Nothing is dropped for being old** unless `RETENTION_DAYS` is set. The
    result is still held under `MAX_ARCHIVED_EVENTS`, which is a safety ceiling
-   rather than a retention policy (roughly a 600 KB value, ~50 years of weekly
-   meetings).
+   rather than a retention policy (~50 years of weekly meetings).
 
 The merge keys on Discord's event id, so a recurring event -- which appears in
-every payload under one stable id -- is never duplicated.
+every payload under one stable id -- is never duplicated. The merged result is
+written to D1 as a diff: only new or changed events are upserted, and only ids
+that left the merged set are deleted from `events` (and `pending_vanished`).
+Retention is enforced in `mergeArchive`, not in SQL, so the TypeScript rules
+remain the single source of truth for what the store keeps.
 
-WARNING: **Freshness lives in the value, not in KV's expiry.** The key is
-written with **no `expirationTtl`** in the default unbounded mode, so a plain
-"is the key present?" check would serve stale data forever. A miss is
-`now - fetchedAt >= CACHE_TTL_SECONDS`, and it still costs exactly one write.
-Do not add a second key. If you set `RETENTION_DAYS`, the key expires on that
-window (floored at 2x the cache TTL, capped at KV's 1-year maximum) -- do not
-set it below the cache TTL.
+WARNING: **Freshness lives in `store_state.fetched_at`, not in a KV key or a
+row's `updated_at`.** `fetched_at` is set to the timestamp of the last persisted
+refresh (or reconcile/seed) and is NULL until then. A read is fresh while
+`fetched_at > 0 && now - fetched_at < CACHE_TTL_SECONDS * 1000`; a fresh read is
+`X-Cache: HIT` with zero Discord calls and zero D1 writes. Do not use row-level
+timestamps (`updated_at`, `created_at`) for freshness -- they describe individual
+events, not the store. Do not set `fetched_at` from a read that did not
+persist, and do not bump it on a single-event create/delete.
 
-WARNING: Do not give the key an expiry while retention is unbounded. The failure
-is silent and total: the history lapses, the next request archives only what
-Discord still reports, and past events disappear again -- the exact bug this
-feature fixes. `routes.test.ts` asserts the write carries no `expirationTtl` in
-that mode.
+WARNING: **An unseeded store never advances `fetched_at`.** While
+`store_state.seeded` is 0 the read path serves the merged live data without
+persisting anything, so it always reports `X-Cache: MISS` until the seed runs.
+See "Event store (D1)" below.
 
-A legacy entry written before retention (a bare array rather than
-`{ fetchedAt, events }`) is read as infinitely stale, so it is refetched and
-rewritten in the new shape on first use instead of being dropped.
+## Event store (D1)
 
-## The archive channel (authoritative store)
+WARNING: **The authoritative event history is the Cloudflare D1 database bound as
+`EVENTS_DB` (database `autoboat-events`).** The KV events cache (`events:v2`)
+and the retired Discord archive channel are no longer read or written by normal
+event routes; `EVENTS_KV` is bound for gallery keys only.
 
-WARNING: **When `ARCHIVE_CHANNEL_ID` is set AND the channel has been seeded, the
-Discord channel is the AUTHORITY for the event history and `events:v2` is just a
-cache.**
-
-### Why the channel is the authority
+### Why D1 is the store
 
 The event history used to live in a single KV value rewritten in full on every
-cache miss. One bad write, a lost key, or a shape change destroyed it
-permanently, with no second copy. The channel is now the durable store and KV is
-demoted to a cache that is explicitly derived, disposable, and never a source of
-truth: losing KV costs one channel read, not the history.
+cache miss, then briefly in an officer-only Discord archive channel. D1 is the
+durable store now: the 15-minute cron reconciles it against Discord's live list
+and the guild audit log, and the read routes serve from it with a fresh-hit
+short-circuit. D1 is a SQLite database with transactions, so a write batch
+either commits or it does not.
 
 Choices that are deliberate:
 
-- **One officer-only channel holds everything** (public and officer events
-  alike). The channel's own permission overwrites are the access control, so
-  there is no second channel to misconfigure and no "which archive" decision.
-- **YAML is display, JSON is storage.** See "What it looks like".
-- **No tombstones.** A deleted event disappears from the channel, cache, and
-  calendar; deleting does not linger as "was here" history.
-- **No stale-cache resurrection.** The channel is the authority on a cold read,
-  so a deleted event cannot come back from a cache copy.
-- **A cache write failure is not data loss.** It costs a refetch; a failed
-  channel read modifies nothing. The channel is never touched on a fresh cache
-  hit, so the normal read path stays purely KV.
-- **The unseeded channel is inert.** Deploying before seeding, pointing at the
-  wrong channel, or dying halfway through a seed cannot present an empty channel
-  as "no history".
+- **One database holds everything** (public and officer events alike), tagged by
+  the `audience` column (`public` | `officer`) classified by voice channel id.
+- **The merged set is the source of truth for retention.** `mergeArchive` in
+  `src/archive.ts` stays the pure retention/merge rule; D1 stores exactly its
+  output, written as a diff.
+- **No tombstones.** A deleted event is removed from `events`; deleting does not
+  linger as "was here" history.
+- **The unseeded store is inert.** Deploying before seeding, or dying halfway
+  through a seed, cannot present an empty store as "no history".
+- **The store is not a cache.** `store_state.fetched_at` only controls when the
+  next Discord refetch is due; the rows are the history, not a disposable copy.
 
-Rejected alternatives: an append-only channel journal (KV would stay the sole
-authority, so the wipe-on-bad-write failure remained); dropping KV entirely so
-every page view hits Discord (latency and rate limits); keeping KV as a fallback
-authority; storing records as YAML; and archiving officer events into a channel
-anyone can read.
+### Schema
 
-### What it looks like
+The schema is `worker/migrations/0000_create_event_store.sql` (three tables and
+two indexes; create future migrations with
+`npx wrangler d1 migrations create autoboat-events <name>`):
 
-One message per event, posted by the bot, in an officer-only text channel. Each
-message has a marker line, a readable YAML block for humans, and a JSON record
-that is the actual data. Both blocks are written into the message `content`
-(the primary copy, capped at Discord's 2,000-char content limit so stripped
-embeds cannot hide records) and mirrored into an embed:
+- `events` -- one row per Discord guild scheduled event id. Text columns hold
+  the exact `CalendarEvent` string values (`start_time`, `end_time`, ...);
+  `start_ms` is derived from `start_time` for ordering/indexing; `audience` is
+  `public` or `officer`. `is_recurring` is 0/1; `cancelled_dates` is a JSON
+  array of strings; `series_start` and `stop_on` are NULL when absent.
+- `store_state` -- a singleton row (`id = 1`) with `seeded` (0/1), `seeded_at`,
+  `fetched_at`, `audit_watermark`, `last_reconcile`, `last_error`, `updated_at`.
+- `pending_vanished` -- one row per upcoming event absent from Discord on the
+  last read (`event_id`, `missing_since`), awaiting a confirming read.
 
-```text
-<!-- autoboat-archive:v1 -->
-**Subteam Weekly Meeting** | starts 2026-11-30T19:00:00-05:00
-(yaml block - display only, never parsed back)
-(json block - the record, parsed on every read)
-```
-
-WARNING: **YAML is display, JSON is storage.** YAML's implicit typing turns a bare
-`yes` into a boolean, an unquoted date into a date object, and `01234` into
-something parser-dependent. On the only copy of the team's history that is a
-data-loss vector, so the machine-readable half is JSON. Officers read the YAML.
-
-Messages without the marker are never edited or deleted, so the channel can be
-used for conversation. The `v1` suffix versions the format, so a future change is
-detectable rather than silently misparsed.
-
-Message order in the channel is not significant: display order comes from the
-event data, so a message never needs to be moved or reposted to correct it.
-
-A reconcile compares the canonical JSON record (keys sorted recursively, exact
-string equality -- no hash) and edits a message only when that record differs.
-The human-readable YAML block is excluded from the comparison, so tidying it does
-not trigger a rewrite.
+All SQL is parameterized (`.bind(...)`); no event field, id, or error text is
+interpolated into a statement. `loadEventStore` reads state + events + pending
+in one `db.batch` of three SELECTs (zero writes). Diffs are written in chunks of
+`EVENT_WRITE_CHUNK` (500) statements per batch, with the state row written last
+as the commit marker.
 
 ### The three safety rules
 
-These are enforced in `worker/src/archiveSync.ts` and asserted in
-`src/test/worker/archiveChannel.routes.test.ts`:
+These are enforced in `worker/src/eventStoreSync.ts`, `worker/src/eventSeed.ts`,
+and `worker/src/routes/manage.ts`:
 
-1. **Never write the channel from a partial read.** A failed page fails the whole
-   read, and a failed read means no channel write at all. A failed read is NOT an
-   empty archive -- the cache is served instead.
-2. **Never treat the channel as authoritative before it is seeded.** The seeded
-   flag is `archive:seeded:v1` in KV. Until it is set, the channel is inert and
-   everything behaves exactly as it did before.
-3. **Never write the channel while the audience config is broken.** With no
-   officer channel every event normalizes as `public`, so a write would
-   permanently mislabel officer events in the authoritative copy.
+1. **Never write from a partial read.** A failed Discord events fetch writes
+   nothing (the seed refuses with zero D1 writes; the cron records only
+   `last_error` on the state row; the read path returns 502 before any write).
+   A failed audit read on the cron records only `last_error` and leaves events,
+   watermark, `fetched_at`, `last_reconcile`, and pending rows untouched.
+2. **Never treat the store as authoritative before it is seeded.** The seeded
+   marker is `store_state.seeded` (set by the seed only after it verifies every
+   target id is present). While it is 0, reconcile skips, the read path serves
+   merged live data without persisting, and manage routes skip the store patch.
+3. **Never write while the audience config is broken.** With no officer channel
+   every event normalizes as `public`, so a write would permanently mislabel
+   officer events. `audienceIsConfigured` is checked before every write path
+   (seed refuses, reconcile skips, refresh does not persist, manage skips).
 
-### Setup
+### Event store (D1) setup
 
-1. Create an **officer-only text channel** (deny `@everyone` View Channel; allow
-   the officer role and the bot).
-2. Give the bot `View Channel`, `Read Message History`, `Send Messages` and
-   `Manage Messages` on that channel -- see "Granting a permission to an
-   already-invited bot".
-3. Set `ARCHIVE_CHANNEL_ID` in `wrangler.jsonc` and deploy.
-4. **Seed it.** Until you do, the channel is inert:
+The cutover from the old KV cache / archive channel to D1 is a one-time operator
+sequence. Run these from `worker/` (wrangler is invoked with `npx`, matching the
+rest of this README; `bunx` works too). Prerequisites: the bot has the
+`VIEW_CHANNEL` and `VIEW_AUDIT_LOG` permissions (see "Granting a permission to
+an already-invited bot" -- no channel message permissions are needed),
+`DISCORD_BOT_TOKEN` is in the environment or `worker/.dev.vars`, and
+`npx wrangler login` has been run.
+
+1. **Create the D1 database.**
 
     ```bash
-    curl -s https://<worker-url>/archive/health   # configured=true, seeded=false
-    curl -X POST -H "Authorization: Bearer <officer session token>" \
-         https://<worker-url>/manage/archive/seed
+    npx wrangler login
+    npx wrangler d1 create autoboat-events
     ```
 
-    The seed computes the target set from KV + Discord's live list + the audit
-    log (never from KV alone, which may be stale), posts the missing events, then
-    verifies against the writes Discord confirmed (a read-back can only add ids,
-    never subtract them). It only sets the seeded flag if every target event is
-    confirmed. It is idempotent and resumable: running it again posts only what
-    is missing. It never deletes and never truncates.
-5. Verify: `curl /archive/health` should report `authoritative: true`.
+    Copy the `database_id` it prints.
+
+2. **Paste the id into `worker/wrangler.jsonc`.** Under `d1_databases`, replace
+   the placeholder `REPLACE_ME_D1_DATABASE_ID` in `database_id` with the printed
+   id. The binding name MUST stay `EVENTS_DB`, `database_name` MUST stay
+   `autoboat-events`, and `migrations_dir` MUST stay `migrations`.
+   WARNING: An unreplaced placeholder fails `wrangler deploy` (Cloudflare
+   rejects it as an invalid database id) rather than silently binding a real
+   database -- that is deliberate.
+
+3. **Apply the migrations locally (dev only).**
+
+    ```bash
+    npx wrangler d1 migrations apply autoboat-events --local
+    ```
+
+    This creates `events`, `store_state`, and `pending_vanished` in the local
+    persisted D1 used by `wrangler dev` (see "Local development").
+
+4. **Apply the migrations to production.**
+
+    ```bash
+    npx wrangler d1 migrations apply autoboat-events --remote
+    ```
+
+    The committed migration is `worker/migrations/0000_create_event_store.sql`.
+    It is idempotent (`CREATE TABLE IF NOT EXISTS`, `INSERT OR IGNORE`).
+
+5. **Deploy the Worker.** Merge to `main` (or `./scripts/deploy.sh` from the
+   repo root) after human sign-off. The deploy carries the `EVENTS_DB` binding
+   and the removed archive routes (`/archive/health`, `/manage/archive/*` now
+   404).
+
+6. **Seed the store.** Until this succeeds the store is unseeded and inert:
+   reads serve live Discord events with `X-Cache: MISS` without persisting, and
+   the cron reconcile skips. Preview first, then run for real:
+
+    ```bash
+    bun run events:seed -- --dry-run   # counts only, zero D1 writes
+    bun run events:seed                # writes the target set and sets seeded
+    ```
+
+    The seed computes the target set from the legacy KV `events:v2` value (when
+    present) + Discord's live scheduled events (classified with the current
+    audience config) + the guild audit log (action type 102), upserts what is
+    missing or changed, verifies every target id is present, and only then sets
+    `store_state.seeded = 1`. It is idempotent and resumable: a rerun adds only
+    what is missing. Expect `ok: true`, `seeded: true`, counts, and
+    `missingIds: none` on stdout, exit code 0. It refuses (exit 1, zero writes)
+    when `EVENTS_DB` is unbound, the audience config is invalid, Discord is
+    unavailable, or the legacy KV read fails. Requires `DISCORD_BOT_TOKEN` in
+    the environment or `worker/.dev.vars` (see the script header comments in
+    `worker/scripts/event-store.mjs`).
+
+7. **Verify.**
+
+    ```bash
+    bun run events:status                # JSON: seeded, eventCount, times, warnings
+    curl -s https://<worker-url>/events | jq 'length'
+    curl -s https://<worker-url>/officers/events | jq 'length'
+    curl -s -o /dev/null -w '%{http_code}\n' https://<worker-url>/calendar.ics
+    curl -s -o /dev/null -w '%{http_code}\n' https://<worker-url>/archive/health   # 404
+    curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<worker-url>/manage/archive/seed   # 404
+    ```
+
+    `events:status` should report `seeded: true`, `audienceConfigured: true`,
+    an `eventCount` matching the seed target, and no unseeded warning. `/events`
+    and `/officers/events` should include past history; `/officers/events` must
+    include the officer-only events. `/calendar.ics` returns 200. The old archive
+    routes return 404. The `.ics` and JSON routes carry `X-Cache: HIT` once
+    `fetched_at` is fresh.
+
+8. **Optional cleanup after a soak period.** Keep the legacy KV key and the old
+   Discord channel until the store has been verified and a rollback window has
+   passed (see "Operations" above). Then:
+
+    ```bash
+    npx wrangler kv key delete events:v2 --binding EVENTS_KV --remote
+    ```
+
+    and retire the old archive text channel (a manual Discord step; no code
+    reads it).
 
 ### Operations
 
-- The cron reconciles every 15 minutes (`*/15 * * * *`). It reads the channel,
-  fetches Discord, reads the audit log, and diffs. A no-op run writes nothing to
-  the channel.
-- `POST /manage/archive/reconcile` runs the same reconcile on demand, for when
-  you do not want to wait for the cron. The officers calendar (`/calendar/officers`)
-  exposes it as the **Update archive** button (`src/components/ArchiveRefresh.tsx`);
-  the public calendar does not, since it has no business offering a control over
-  an officer-only channel.
-
-    WARNING: **Message creates are rate limited** at roughly 5 per 5 seconds per
-    channel. A seed posting the whole history back-to-back WILL hit 429s, so
-    `withRetry` in `archiveDiscord.ts` honours Discord's `retry_after` and backs
-    off. This was discovered in production: the first seed reported "19 missing"
-    while actually posting 7, because throttled posts were counted as failures.
-- Deleting an event deletes its archive message. There are **no tombstones** --
-  the team decided a deleted event should disappear, not linger as history.
+- The cron reconciles every 15 minutes (`*/15 * * * *`). `reconcileEventStore`
+  reads Discord's live list, pages the audit log from the persisted
+  `store_state.audit_watermark`, applies the two-read vanished rule, diffs the
+  merged set against D1, and writes changed events plus the state row. A no-op
+  reconcile still updates the single state row and writes no event rows. The
+  `*/5 * * * *` gallery job is unchanged and both jobs are guarded independently.
+- The cron logs one concise line per run to the Worker logs (`wrangler tail` or
+  the Cloudflare dashboard): `event store: reconcile ok, <N> upserted, <N>
+  deleted, <N> unchanged, <N> pending vanished`, `event store: skipped
+  (<reason>)`, or `event store failed: <message>`. Counts and fixed reasons
+  only -- never event names, descriptions, or tokens.
+- There is no HTTP route to trigger a reconcile or read store health. Use
+  `bun run events:status` for a snapshot and `wrangler tail` for cron logs. For
+  local state, add `-- --local` to either command (and apply the `--local`
+  migration first).
+- `bun run events:status` makes one batch of three SELECTs and zero writes and
+  prints JSON: `seeded`, `audienceConfigured`, `eventCount`, `fetchedAt`,
+  `lastReconcile`, `lastError`, `auditWatermark`, `pendingVanished`, `warnings`.
+- Deleting an event removes its row. There are **no tombstones** -- the team
+  decided a deleted event should disappear, not linger as history.
+- `events:seed` reads the bound `env` through wrangler's `getPlatformProxy` with
+  remote bindings, so it needs `wrangler login` once and a real `database_id`.
+  It must run under Node (`node --import tsx`); wrangler's remote bindings proxy
+  refuses Bun.
+- Rollback: redeploy the previous Worker commit (the old KV `events:v2` value
+  and the archive channel stay intact until cleanup). Events created after
+  cutover exist only in D1, so export before rolling back:
+  `npx wrangler d1 export autoboat-events --remote --output d1-events-backup.sql`.
+  Do not delete `events:v2` or the old archive channel until the soak passes.
 
 ### How deletions are detected (two independent signals)
-
-Further down, older docs will say the audit log is "the only signal" for a
-deletion. That was true and is no longer: it is now one of two.
 
 **1. The audit log (action type 102).** Exact, and it covers deletions of events
 that already happened. It is also **time-bounded**: Discord expires audit
 entries, so a deletion older than that retention leaves no trace at all. The
-reconciler pages backwards to a watermark stored in `archive:status:v1` so a
-busy week cannot push a deletion off page one, but nothing can recover an entry
-Discord has dropped.
+reconciler pages backwards to a watermark stored in `store_state.audit_watermark`
+so a busy week cannot push a deletion off page one, but nothing can recover an
+entry Discord has dropped. A failed audit read leaves the watermark, events,
+`fetched_at`, `last_reconcile`, and pending rows intact and records `lastError`.
 
 **2. An event that vanished before it started.** This signal never expires. An
 event that has not begun **cannot** have completed, so if it disappears from
@@ -1222,18 +1352,17 @@ involved.
 WARNING: **Signal 2 requires TWO independent reads before it acts.** A single
 truncated Discord response, an edge-cache blip, or a guild hiccup looks exactly
 like a deletion, and acting on one observation would erase a real upcoming
-event. So an absence is recorded in `archive:status:v1` (`missingSince`) the
-first time it is seen and only acts once it has held for `VANISH_CONFIRM_MS`
-(10 minutes, i.e. two cron runs). An event that reappears is immediately
-forgotten, so a transient blip never accumulates.
+event. So an absence is recorded in `pending_vanished` (`event_id`,
+`missing_since`) the first time it is seen and only acts once it has held for
+`VANISH_CONFIRM_MS` (10 minutes, i.e. two cron runs). An event that reappears is
+immediately forgotten, so a transient blip never accumulates.
 
-WARNING: **The tracking runs in the CRON, over the CHANNEL's events.** Two reasons,
-both load-bearing. A status write on every cache miss would double the Worker's
-KV writes against the free tier, so it cannot be on the read path. And the
-channel is the authority -- computing this from a cold KV cache would see
-nothing and silently do nothing on exactly the deployment that needed it.
+WARNING: **The tracking runs in the CRON, and only the cron.** The page-path
+stale refresh does not advance the watermark and leaves `pending_vanished`
+untouched; it is the cron that computes `confirmedVanished` and
+`nextMissingSince` and replaces the pending rows on each reconcile.
 
-`GET /archive/health` reports any event currently awaiting confirmation as
+`bun run events:status` reports any event currently awaiting confirmation as
 `pendingVanished`, so the window is observable rather than silent.
 
 **What is still not detectable:** a deletion of an event that had already
@@ -1244,116 +1373,98 @@ appears on the calendar as a past event, which is what it would look like had it
 happened -- and it is only reachable by deleting an already-finished event long
 after the fact.
 
-- Deleting or editing a message by hand IS an edit to the archive. That is
-  intended: the channel is the truth. The one thing the next reconcile will undo
-  is deleting the message of an event Discord still lists.
+### Retention and the store
 
-### Retention and the channel
-
-`RETENTION_DAYS` and the `MAX_ARCHIVED_EVENTS` safety ceiling still apply and
-now prune the authority rather than a copy. When `mergeArchive` drops an event
-for age or the ceiling, the diff also deletes its channel message, so the two
-stores never disagree. The promise is unchanged: history is kept indefinitely
-unless retention is explicitly configured; the channel neither extends nor
-shortens that window.
+`RETENTION_DAYS` and the `MAX_ARCHIVED_EVENTS` safety ceiling apply to the D1
+store. `mergeArchive` is still the single source of truth for retention; when it
+drops an event for age or the ceiling, the diff deletes its row from `events`
+(and `pending_vanished`), so what is served and what is stored never disagree.
+The promise is unchanged: history is kept indefinitely unless retention is
+explicitly configured; D1 neither extends nor shortens that window.
 
 ### Failure behavior
 
-- **Archive channel unreadable:** serve the cache if it has anything, log, and
-  modify nothing. A failed read is not an empty archive.
-- **Channel write fails after a good read:** serve the merged read result; the
-  cron records the warning in `archive:status:v1` `lastError`, and the next
-  reconcile retries because the message is still missing while the merged record
-  says it should exist.
-- **Unparseable message (marker present, but no readable JSON record):** kept
-  out of the merge, never treated as "this event does not exist". When the read
-  demonstrably works and a recorded message id is missing or unreadable, the
-  reconciler repairs it by deleting the unreadable message and re-posting the
-  event in the current format. An empty channel read never triggers repair, since
-  that means "the bot cannot read the channel", not "every message is broken".
-- **Discord's event list unavailable:** the cron skips the run and records
-  `discord events unavailable` in `lastError`. Requests with a fresh cache entry
-  still serve; a stale cache read surfaces the upstream failure as a 502.
-- **Everything cold and no archive channel configured:** 502, as before.
-
-### KV's role
-
-The key (`events:v2`), write budget, and freshness logic are unchanged. What
-changed is status: the value is derived, so `parseCacheEntry` returning null
-costs one channel read rather than the entire history. A cache write that fails
-costs a refetch on the next request, not an event. A fresh cache hit makes no
-Discord call at all; a stale/cold read (when the channel is seeded and audience
-is configured) runs the reconcile and rebuilds the cache from the channel.
+- **`EVENTS_DB` unbound or a D1 query error on a read route:** 502
+  `{"error":"discord upstream unavailable"}` with `Cache-Control: no-store`,
+  logged as `event store unavailable: <message>`. Stored events are untouched;
+  never an empty 200 list.
+- **D1 persist error after a stale Discord read:** the response is still 200 with
+  the merged in-memory events; the error is logged as `event store refresh persist
+  failed: <message>`; `fetched_at` is not advanced so the next read retries.
+- **Discord's event list unavailable (read route):** 502, no writes. A fresh
+  read still serves from D1 without calling Discord.
+- **Discord's event list unavailable (cron):** the cron skips the run and records
+  `discord events unavailable: <detail>` in `lastError` on the state row only;
+  no event rows or timestamps change.
+- **Audit log unavailable (cron):** the cron skips and records `audit log
+  unavailable` in `lastError`; events and watermark stay untouched. On a page
+  stale refresh the audit read is best-effort (empty deleted set, refresh
+  proceeds), as before.
+- **D1 error after Discord create/delete:** logged (`event create: store write
+  failed: <message>` / `event delete: store write failed: <message>`); the HTTP
+  response is unchanged (201/200); the next reconcile or audit read repairs the
+  store.
+- **Migrations not applied:** D1 query error -> 502 on reads; the cron and
+  `events:status` log the error. See "Troubleshooting" below.
+- **Unseeded store:** reads serve live-only merged data with `X-Cache: MISS`
+  (never persisted); the cron skips with `event store has not been seeded; run:
+  cd worker && bun run events:seed`; `events:status` warns with the remedy.
+- **Audience config invalid:** writes are refused/skipped everywhere; public
+  routes serve `[]` with `X-Audience-Configured: false`, exactly as before.
 
 ### Troubleshooting
 
-| Symptom                                                      | Cause                                                                                                                             |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `/archive/health` says `seeded: false`                       | Seed never ran, or ran and did not verify. Re-run `POST /manage/archive/seed`.                                                    |
-| `authoritative: false` with `configured: true, seeded: true` | `OFFICERS_CHANNEL_ID` is blank, so classification is off.                                                                         |
-| Seed returns 409 with a `missing` list                       | A post or edit failed (usually permissions). Grant `Send Messages`/`Manage Messages` and re-run.                                  |
-| Seed returns 409 with `tooLarge`                             | An event's message exceeds Discord's 2000-char `content` limit (or 4096-char embed limit). The event is skipped, never truncated. |
-| `lastError` mentions `403`                                   | The bot cannot read or write the channel. Check the channel overwrites.                                                           |
+| Symptom                                                             | Cause / fix                                                                                                                                                     |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EVENTS_DB is not bound` (in a log, `events:seed`, or `events:status`) | `d1_databases` is missing the `EVENTS_DB` binding, the binding name was renamed, or `wrangler.jsonc` was not deployed. Restore `binding: "EVENTS_DB"` and redeploy. |
+| Event routes return 502 and logs show a D1 / `no such table` error   | Migrations were never applied to that database. Run `npx wrangler d1 migrations apply autoboat-events --local` (dev) or `--remote` (production), then retry.     |
+| `events:seed` fails with `REPLACE_ME_D1_DATABASE_ID` or an invalid id | The placeholder was not replaced. Paste the `database_id` printed by `npx wrangler d1 create autoboat-events` into `wrangler.jsonc`.                           |
+| `events:status` shows `seeded: false` / warning `Event store is not seeded` | The seed never ran or did not verify. Run `cd worker && bun run events:seed` (preview with `-- --dry-run` first).                                              |
+| `events:seed` refuses: `audience-unconfigured`                       | `OFFICERS_CHANNEL_ID` is unset or blank, so events cannot be classified. Set it in `wrangler.jsonc` and verify with `/audiences` before seeding.               |
+| `events:seed` refuses: `discord-unavailable`                         | The Discord scheduled-events fetch failed (token, network, or guild id). No D1 writes happened; fix Discord access and rerun.                                    |
+| `events:seed` refuses: `legacy-kv-unreadable`                        | `EVENTS_KV` could not be read (binding or permissions). No D1 writes happened; fix the KV binding and rerun.                                                     |
+| `events:seed` reports `ok: false` with `missingIds`                  | The seed wrote but verification found rows missing; rerun the seed (it is additive and resumable).                                                              |
+| Cron log `event store: skipped (event store has not been seeded...)` | Expected until step 6 of the setup runbook succeeds.                                                                                                             |
+| Cron log `event store: skipped (no officer channel configured...)`   | `OFFICERS_CHANNEL_ID` is blank. Fix the audience config and redeploy.                                                                                           |
+| Reconcile never runs / want to see reconcile state                   | There is no HTTP health route. Watch cron logs (`wrangler tail` or the Cloudflare dashboard) and run `bun run events:status` for `lastReconcile`, `lastError`, `auditWatermark`, `pendingVanished`. |
+| A deleted event still appears                                       | Confirm the bot has `VIEW_AUDIT_LOG` (see "Granting a permission to an already-invited bot") and check `events:status` `lastError` / `auditWatermark`.          |
 
 ## KV write budget
 
-WARNING: **This Worker runs on the Workers KV FREE tier: 1,000 writes/day.** Reads
-are 100,000/day and are never the constraint. Only a cache **miss** costs a
-write, so:
+WARNING: **The Worker still runs on the Workers KV FREE tier: 1,000 writes/day,
+but KV is now GALLERY-ONLY.** The event store moved to D1 (`EVENTS_DB`), so the
+event read path costs **zero KV writes** and there is no `events:v2` key in
+normal operation. The KV budget is spent on `gallery:manifest:v1`,
+`gallery:hidden:v1`, and `gallery:order:v1` only.
+
+Counts:
+
+- **Gallery cron (`*/5 * * * *`)**: one `gallery:manifest:v1` write per run,
+  even when nothing changed (to record `syncedAt`) = **288 writes/day**.
+- **Officer actions** (upload, hide/restore, reorder): a handful of writes per
+  action, each an explicit user click (hide writes the hidden set + manifest;
+  reorder writes the order key + manifest; a page-view stale sync writes the
+  manifest). Never on the read path for a normal visitor.
+- **Metrics** (`GET /telemetry/metrics`): cached 15 s in memory per isolate, not
+  in KV -- zero KV writes.
+- **Events**: zero KV writes. Event freshness is `store_state.fetched_at` in D1,
+  and D1 writes are diff-based (fresh hit = zero D1 writes).
 
 ```
-writes/day = (86400 / CACHE_TTL_SECONDS) * writes-per-miss
+gallery manifest writes/day = 86400 / 300 = 288
 ```
 
-A 60 s TTL with two writes per miss (the events payload plus a `channels:v1`
-cache the event path did not need) came to ~2,880 writes/day -- about 3x the
-limit -- and was hit in production.
+That leaves 712 writes/day of headroom for officer actions. The old `events:v2`
+cache (at a 180 s TTL) cost ~480 writes/day on its own; D1 removed that
+entirely. Do not introduce a KV cache key on the event read path, and do not
+tighten the gallery cron without redoing this arithmetic -- and note that a KV
+write rejection is not graceful (a rejected manifest write leaves the gallery
+serving the previous manifest until the next successful sync).
 
-WARNING: **It does not degrade gracefully.** A rejected write means the entry never
-lands, so every following request is also a miss and keeps retrying. The calendar
-renders empty and stays empty until the daily limit resets at 00:00 UTC.
-
-Two invariants keep it inside the budget:
-
-1. **One KV write per cache miss**, always the key `events:v2`. The channels
-   endpoint is fetched live by `/audiences` only, and never cached.
-2. **`CACHE_TTL_SECONDS` >= 180.** At 180 s a continuously-active site costs
-   480 writes/day, leaving roughly 2x headroom; the floor exists so the margin
-   survives retries and redeploys. `routes.test.ts` reads the value off
-   `wrangler.jsonc` and asserts it, so lowering it fails the suite.
-
-Note the website's `EVENTS_POLL_INTERVAL_MS` does **not** affect this: a warm
-cache is pure reads. Only the TTL and the writes-per-miss do.
-
-Retention does **not** change the arithmetic either. `RETENTION_DAYS` makes each
-stored value larger, not the writes more frequent: that is exactly why
-freshness moved into `fetchedAt` rather than being left to KV's expiry. A
-separate archive key would double writes/day to ~960 and put the free tier over
-budget.
-
-### The archive channel adds ~192 writes/day
-
-`ARCHIVE_CHANNEL_ID` makes the Discord channel the authoritative record and
-demotes `events:v2` to a cache. That adds NO KV writes to the read path -- the
-channel is still read only on a miss, and the cache write count is unchanged.
-
-It does add two scheduled writes, both on the 15-minute cron rather than on a
-request:
-
-| Write                                                   | Per run | Per day |
-| ------------------------------------------------------- | ------- | ------- |
-| `events:v2` (mirror the reconciled set)                 | 1       | 96      |
-| `archive:status:v1` (timestamp, error, audit watermark) | 1       | 96      |
-
-Total ~192/day. With the gallery cron (288), the events cache at a 180 s TTL
-(~480) and the archive's ~192, a busy day lands around 960 of the 1,000 allowed.
-WARNING: **That is a thin margin.** Do not tighten `CACHE_TTL_SECONDS`, the
-gallery cron, or the archive cron without redoing this arithmetic -- the failure
-mode is not graceful (see above).
-
-NOTE: `archive:status:v1` is a second key despite the "one key" invariant, and
-that is deliberate: the invariant is about the READ path, where a second
-per-miss write would double 480 writes/day. This key is never written on a miss.
+NOTE: `CACHE_TTL_SECONDS` no longer appears in any KV arithmetic. It is still a
+floor of 180 s for Discord's rate-limited scheduled-events endpoint and drives
+the `.ics` refresh interval; `routes.test.ts` reads it off `wrangler.jsonc` and
+asserts the floor.
 
 ## Why not Discord webhooks?
 
@@ -1362,5 +1473,5 @@ webhooks are POST-only. Discord's "outgoing" Webhook Events (push events to
 your app over HTTP) do not include guild scheduled-event types in their event
 list. Scheduled-event create/update/delete events only exist on the Gateway
 (a persistent bot WebSocket connection), which needs an always-on process.
-This Worker + KV approach is the smallest server-side surface that works for
+This Worker + D1 approach is the smallest server-side surface that works for
 a read-only calendar.
