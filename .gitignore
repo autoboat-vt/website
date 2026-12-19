@@ -44,3 +44,6 @@ pnpm-debug.log*
 .env.local
 .env.*.local
 .docs-venv
+
+# AI-SDLC agent state (never artifacts)
+.copilot-tracking

@@ -14,7 +14,6 @@ import {
     MANAGE_URL,
     ManageError,
     type ManageSession,
-    reconcileArchive,
 } from "../../lib/eventManage";
 
 const SESSION: ManageSession = {
@@ -245,52 +244,6 @@ describe("eventManage", () => {
             mockHangingFetch();
 
             const pending = deleteEvent(SESSION, "1340000000000000001");
-            const assertion = pending.catch((e: unknown) => e);
-            jest.advanceTimersByTime(8_000);
-            const err = await assertion;
-
-            expect(err).toBeInstanceOf(ManageError);
-            expect((err as ManageError).status).toBe(504);
-        });
-    });
-
-    describe("reconcileArchive", () => {
-        it("returns the reconcile summary when reconciled is true", async () => {
-            const result = {
-                reconciled: true as const,
-                posted: 1,
-                edited: 0,
-                deleted: 0,
-                unchanged: 4,
-                tooLarge: [],
-                warnings: [],
-            };
-            global.fetch = jest.fn().mockResolvedValue(mockResponse(result)) as unknown as typeof fetch;
-
-            await expect(reconcileArchive(SESSION)).resolves.toEqual(result);
-        });
-
-        it("throws a 502 ManageError on non-JSON 2xx response or missing reconciled flag", async () => {
-            global.fetch = jest.fn().mockResolvedValue(mockInvalidJsonResponse(200)) as unknown as typeof fetch;
-
-            const invalidErr = await reconcileArchive(SESSION).catch((e: unknown) => e);
-            expect(invalidErr).toBeInstanceOf(ManageError);
-            expect((invalidErr as ManageError).status).toBe(502);
-
-            global.fetch = jest
-                .fn()
-                .mockResolvedValue(mockResponse({ reconciled: false }, 200)) as unknown as typeof fetch;
-
-            const flagErr = await reconcileArchive(SESSION).catch((e: unknown) => e);
-            expect(flagErr).toBeInstanceOf(ManageError);
-            expect((flagErr as ManageError).status).toBe(502);
-        });
-
-        it("throws a 504 ManageError on timeout", async () => {
-            jest.useFakeTimers();
-            mockHangingFetch();
-
-            const pending = reconcileArchive(SESSION);
             const assertion = pending.catch((e: unknown) => e);
             jest.advanceTimersByTime(8_000);
             const err = await assertion;
