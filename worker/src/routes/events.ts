@@ -1,11 +1,8 @@
 /**
  * Discord scheduled-event routes (`/events`, `/calendar.ics`, `/officers/*`,
- * `/audiences`) and the KV cache / archive read-through loader.
+ * `/audiences`) and the D1-backed event loader.
  */
 
-import { type EventsCacheEntry, isFresh, mergeArchive, parseCacheEntry } from "../archive";
-import { ARCHIVE_SEEDED_KEY, parseSeedFlag } from "../archiveChannel";
-import { channelChanged, messageIdsForChannel, reconcileArchiveChannel } from "../archiveSync";
 import {
     type Audience,
     audienceConfigFromEnv,
@@ -21,7 +18,8 @@ import {
     pageReachedWatermark,
     parseDeletedEventEntries,
 } from "../audit";
-import { type CalendarEvent, type DiscordGuildScheduledEvent, normalizeEvents, publicEvents } from "../events";
+import { refreshEventStore } from "../eventStoreSync";
+import { type CalendarEvent, type DiscordGuildScheduledEvent, publicEvents } from "../events";
 import { buildCalendar } from "../ics";
 import {
     AUDIT_MAX_PAGES,
@@ -29,10 +27,7 @@ import {
     corsHeaders,
     discordGet,
     type Env,
-    EVENTS_KV_KEY,
     jsonResponse,
-    kvPutOptions,
-    parseRetentionMs,
     parseTtlSeconds,
     upstreamUnavailable,
 } from "./shared";
@@ -93,8 +88,7 @@ export async function fetchDeletedEventIds(
 /**
  * Fetch the guild's channels.
  *
- * Used ONLY by `/audiences` diagnostics and never written to KV (one write per
- * miss budget).
+ * Used ONLY by `/audiences` diagnostics and never persisted.
  */
 export async function fetchDiscordChannels(env: Env): Promise<DiscordChannel[] | null> {
     try {
@@ -106,26 +100,13 @@ export async function fetchDiscordChannels(env: Env): Promise<DiscordChannel[] |
 }
 
 /**
- * Write the events cache. Fire-and-forget, exactly one write, always this key.
- */
-export function writeEventsCache(
-    env: Env,
-    ctx: ExecutionContext,
-    now: Date,
-    events: CalendarEvent[],
-    retentionMs: number,
-    ttlSeconds: number,
-    messageIds?: Record<string, string>,
-    messageIdsChannelId?: string,
-): void {
-    const next: EventsCacheEntry = { fetchedAt: now.getTime(), events, messageIds, messageIdsChannelId };
-    ctx.waitUntil(env.EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(next), kvPutOptions(retentionMs, ttlSeconds)));
-}
-
-/**
- * Load the normalized events, serving from the KV cache when fresh and
- * refetching Discord when stale. Shared by the JSON and .ics routes so the
- * two formats can never drift apart.
+ * Load the normalized events from the D1 event store, serving a fresh
+ * `store_state.fetched_at` with a HIT and refreshing from Discord when stale.
+ * Shared by the JSON and .ics routes so the two formats can never drift apart.
+ *
+ * `refreshEventStore` owns the audience-config and seeded gates, so an
+ * unconfigured caller still computes the merged set without persisting it;
+ * `configured` keeps the loader fail-closed for a broken classification.
  */
 export async function loadEvents(
     env: Env,
@@ -133,85 +114,8 @@ export async function loadEvents(
     now: Date,
     configured: boolean,
 ): Promise<{ events: CalendarEvent[]; cache: "HIT" | "MISS" }> {
-    const ttlSeconds = parseTtlSeconds(env);
-    const retentionMs = parseRetentionMs(env);
-
-    const cached = await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json", cacheTtl: ttlSeconds });
-    let entry = parseCacheEntry(cached);
-    if (entry !== null && isFresh(entry, now, ttlSeconds * 1000)) {
-        return { events: entry.events, cache: "HIT" };
-    }
-    if (entry !== null) {
-        const uncached = parseCacheEntry(await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" }));
-        if (uncached !== null && isFresh(uncached, now, ttlSeconds * 1000)) {
-            return { events: uncached.events, cache: "HIT" };
-        }
-        if (uncached !== null) entry = uncached;
-    }
-
-    const raw = await fetchDiscordEvents(env);
-    const fresh = normalizeEvents(raw, { audienceConfig: audienceConfigFromEnv(env) });
-    const deletedIds = (await fetchDeletedEventIds(env, null))?.ids ?? new Set<string>();
-
-    const archiveId = env.ARCHIVE_CHANNEL_ID?.trim();
-    const seededFlag = parseSeedFlag(await env.EVENTS_KV.get(ARCHIVE_SEEDED_KEY));
-    const moved = channelChanged(entry, archiveId);
-    const seeded = seededFlag && !moved;
-    if (moved) {
-        console.warn(`ARCHIVE_CHANNEL_ID changed to ${archiveId}; ignoring recorded message ids from the old channel`);
-    }
-    if (archiveId && seeded && configured) {
-        try {
-            const reconciled = await reconcileArchiveChannel({
-                token: env.DISCORD_BOT_TOKEN,
-                channelId: archiveId,
-                cached: entry?.events ?? [],
-                live: fresh,
-                now,
-                retentionMs: parseRetentionMs(env),
-                deletedIds,
-                knownMessageIds: messageIdsForChannel(entry, archiveId),
-            });
-            if (reconciled.ok) {
-                if (configured) {
-                    writeEventsCache(
-                        env,
-                        ctx,
-                        now,
-                        reconciled.events,
-                        retentionMs,
-                        ttlSeconds,
-                        reconciled.result.messageIds,
-                        archiveId,
-                    );
-                }
-                return { events: reconciled.events, cache: "MISS" };
-            }
-            console.warn(`archive channel unreadable, serving cache: ${reconciled.detail}`);
-            if (configured) {
-                writeEventsCache(
-                    env,
-                    ctx,
-                    now,
-                    reconciled.events,
-                    retentionMs,
-                    ttlSeconds,
-                    messageIdsForChannel(entry, archiveId),
-                    archiveId,
-                );
-            }
-            return { events: reconciled.events, cache: "MISS" };
-        } catch (err) {
-            console.warn(`archive reconcile failed, serving cache: ${err instanceof Error ? err.message : "unknown"}`);
-        }
-    }
-
-    const events = mergeArchive(entry?.events ?? [], fresh, now, retentionMs, deletedIds);
-
-    if (configured) {
-        writeEventsCache(env, ctx, now, events, retentionMs, ttlSeconds, entry?.messageIds, entry?.messageIdsChannelId);
-    }
-    return { events, cache: "MISS" };
+    const { events, cache } = await refreshEventStore(env, ctx, now);
+    return { events: configured ? events : [], cache };
 }
 
 /**
@@ -255,7 +159,9 @@ export async function handleGetEvents(
     let loaded: { events: CalendarEvent[]; cache: "HIT" | "MISS" };
     try {
         loaded = await loadEvents(env, ctx, now, configured);
-    } catch {
+    } catch (err) {
+        const message = err instanceof Error ? err.message : "unknown error";
+        console.error(`event store unavailable: ${message}`);
         return upstreamUnavailable(env);
     }
 
@@ -298,7 +204,9 @@ export async function handleGetIcs(
     let loaded: { events: CalendarEvent[]; cache: "HIT" | "MISS" };
     try {
         loaded = await loadEvents(env, ctx, now, configured);
-    } catch {
+    } catch (err) {
+        const message = err instanceof Error ? err.message : "unknown error";
+        console.error(`event store unavailable: ${message}`);
         return upstreamUnavailable(env);
     }
 

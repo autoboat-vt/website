@@ -8,7 +8,10 @@
  */
 
 import { GUILD_CATEGORY } from "../../../worker/src/audience";
+import { eventToRow } from "../../../worker/src/eventStore";
+import type { CalendarEvent } from "../../../worker/src/events";
 import worker, { filterByChannels, parseChannelFilter } from "../../../worker/src/index";
+import { FakeD1 } from "./d1Fake";
 
 /**
  * Tests for the `?channels=` filter on the Worker's event routes.
@@ -19,8 +22,8 @@ import worker, { filterByChannels, parseChannelFilter } from "../../../worker/sr
  *
  *  1. An ABSENT or blank filter means "everything", never "nothing" -- a
  *     malformed query must never be able to blank a subscription.
- *  2. Filtering must NOT multiply KV writes. The cached value is always the
- *     full set, so any filter reuses the same one-write-per-miss path.
+ *  2. Filtering must NOT multiply store writes. The stored value is always the
+ *     full set, so any filter reuses the same one-persist-per-miss path.
  */
 
 const EVENTS_CATEGORY = "1000";
@@ -61,18 +64,16 @@ const RAW_EVENTS = [
     discordEvent("no-channel-1", "Virtual Info Session", null),
 ];
 
-function makeKv(store: Record<string, unknown> = {}) {
-    const writes: Record<string, unknown> = {};
-    return {
-        store,
-        writes,
-        async get(key: string) {
-            return key in store ? store[key] : null;
-        },
-        async put(key: string, value: string) {
-            writes[key] = JSON.parse(value);
-        },
-    };
+/** A seeded D1 double with a stale `fetched_at`, so a read refetches and persists. */
+function makeDb(opts: { fetchedAt?: number | null; events?: CalendarEvent[] } = {}): FakeD1 {
+    const db = new FakeD1();
+    db.seedStoreState({
+        seeded: 1,
+        seeded_at: 500,
+        fetched_at: opts.fetchedAt === undefined ? null : opts.fetchedAt,
+    });
+    for (const event of opts.events ?? []) db.seedEventRow(eventToRow(event, 1000));
+    return db;
 }
 
 const ENV = {
@@ -102,6 +103,9 @@ function stubDiscord() {
         if (url.includes("/channels")) {
             return new Response(JSON.stringify(CHANNELS), { status: 200 });
         }
+        if (url.includes("/audit-logs")) {
+            return new Response(JSON.stringify({ audit_log_entries: [] }), { status: 200 });
+        }
         if (url.includes("/scheduled-events")) {
             return new Response(JSON.stringify(RAW_EVENTS), { status: 200 });
         }
@@ -115,16 +119,16 @@ afterEach(() => {
     global.fetch = realFetch;
 });
 
-async function get(path: string, kv = makeKv()) {
+async function get(path: string, db = makeDb()) {
     stubDiscord();
     const { ctx, promises } = makeCtx();
     const res = await worker.fetch(
         new Request(`https://worker.test${path}`),
-        { ...ENV, EVENTS_KV: kv } as never,
+        { ...ENV, EVENTS_DB: db } as never,
         ctx as never,
     );
     await Promise.all(promises);
-    return { res, kv };
+    return { res, db };
 }
 
 async function idsFor(path: string): Promise<string[]> {
@@ -237,35 +241,63 @@ describe("?channels= on the .ics route", () => {
     });
 });
 
-describe("?channels= and the KV write budget", () => {
-    it("costs exactly one write, on the same key, regardless of the filter", async () => {
-        // A filtered view is served from the SAME cache entry; the filter runs
-        // after the cache read. If this ever became a second key (e.g. caching
-        // per-filter), the free tier's 1,000 writes/day would be blown and the
-        // calendar would blank until 00:00 UTC.
+describe("?channels= and the D1 write budget", () => {
+    it("costs exactly one persist sequence, regardless of the filter", async () => {
+        // A filtered view is served from the SAME stored set; the filter runs
+        // after the store read. If this ever became a per-filter store entry,
+        // D1 row writes and Discord rate-limit exposure would multiply.
         for (const path of ["/events", `/events?channels=${SOFTWARE_VOICE}`, "/officers/events?channels=x"]) {
-            const { kv } = await get(path);
-            expect(Object.keys(kv.writes)).toEqual(["events:v2"]);
+            const { db } = await get(path);
+            expect(db.writes.filter((w) => w.kind === "upsert-state")).toHaveLength(1);
+            // Every filter persists the full set, not a filtered subset.
+            expect(Array.from(db.eventRows.keys()).sort()).toEqual([
+                "mech-1",
+                "no-channel-1",
+                "officer-1",
+                "software-1",
+            ]);
         }
     });
 
-    it("filters from a warm cache without any Discord traffic", async () => {
+    it("filters from a warm store without any Discord traffic or D1 writes", async () => {
         // The stored side is the NORMALIZED `CalendarEvent` the Worker writes
         // (note `channelId`, not Discord's `channel_id`) -- seeding a raw
         // payload here would exercise a shape the Worker never stores.
-        const seeded = [
+        const seeded: CalendarEvent[] = [
             {
-                ...discordEvent("software-1", "Software Work Session", SOFTWARE_VOICE),
+                id: "software-1",
+                name: "Software Work Session",
+                description: null,
+                start: "2026-10-01T19:00:00.000Z",
+                end: null,
+                status: "scheduled",
+                location: null,
+                userCount: null,
+                isRecurring: false,
+                image: null,
+                recurrenceRule: null,
+                cancelledDates: [],
                 channelId: SOFTWARE_VOICE,
                 audience: "public",
             },
             {
-                ...discordEvent("mech-1", "Mechanical Build Night", MECHANICAL_VOICE),
+                id: "mech-1",
+                name: "Mechanical Build Night",
+                description: null,
+                start: "2026-10-01T19:00:00.000Z",
+                end: null,
+                status: "scheduled",
+                location: null,
+                userCount: null,
+                isRecurring: false,
+                image: null,
+                recurrenceRule: null,
+                cancelledDates: [],
                 channelId: MECHANICAL_VOICE,
                 audience: "public",
             },
         ];
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now(), events: seeded } });
+        const db = makeDb({ fetchedAt: Date.now(), events: seeded });
         const calls: string[] = [];
         global.fetch = (async (input: RequestInfo | URL) => {
             calls.push(String(input));
@@ -275,7 +307,7 @@ describe("?channels= and the KV write budget", () => {
 
         const res = await worker.fetch(
             new Request(`https://worker.test/events?channels=${SOFTWARE_VOICE}`),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
         const body = (await res.json()) as { id: string }[];
@@ -283,5 +315,6 @@ describe("?channels= and the KV write budget", () => {
         expect(res.headers.get("X-Cache")).toBe("HIT");
         expect(body.map((e) => e.id)).toEqual(["software-1"]);
         expect(calls).toHaveLength(0);
+        expect(db.writeCount).toBe(0);
     });
 });

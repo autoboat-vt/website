@@ -9,7 +9,10 @@
  */
 
 import { DEFAULT_OFFICERS_CHANNEL_ID, GUILD_CATEGORY } from "../../../worker/src/audience";
+import { eventToRow } from "../../../worker/src/eventStore";
+import type { CalendarEvent } from "../../../worker/src/events";
 import worker, { resolveAllowedOrigin } from "../../../worker/src/index";
+import { FakeD1 } from "./d1Fake";
 
 /**
  * Route-level tests for the Worker itself.
@@ -67,18 +70,44 @@ const RAW_EVENTS = [
     discordEvent("public-1", "Software Work Session", SOFTWARE_VOICE),
 ];
 
-/** Minimal KV stub. `store` is passed in so tests can seed a warm cache. */
-function makeKv(store: Record<string, unknown> = {}) {
-    const writes: Record<string, unknown> = {};
+/**
+ * Build a D1 double seeded like a migrated store.
+ *
+ * Defaults to a seeded store whose `fetched_at` is null (stale), so an
+ * ordinary request refetches Discord and persists, like a cold store did.
+ */
+function makeDb(opts: { seeded?: boolean; fetchedAt?: number | null; events?: CalendarEvent[] } = {}): FakeD1 {
+    const db = new FakeD1();
+    const seeded = opts.seeded !== false;
+    db.seedStoreState({
+        seeded: seeded ? 1 : 0,
+        seeded_at: seeded ? 500 : null,
+        fetched_at: opts.fetchedAt === undefined ? null : opts.fetchedAt,
+    });
+    for (const event of opts.events ?? []) {
+        db.seedEventRow(eventToRow(event, 1000));
+    }
+    return db;
+}
+
+/** A normalized `CalendarEvent`, the shape the Worker stores in D1. */
+function storedCalendarEvent(id: string, overrides: Partial<CalendarEvent> = {}): CalendarEvent {
     return {
-        store,
-        writes,
-        async get(key: string) {
-            return key in store ? store[key] : null;
-        },
-        async put(key: string, value: string) {
-            writes[key] = JSON.parse(value);
-        },
+        id,
+        name: `Event ${id}`,
+        description: null,
+        start: "2026-10-01T19:00:00.000Z",
+        end: null,
+        status: "scheduled",
+        location: null,
+        userCount: null,
+        isRecurring: false,
+        image: null,
+        recurrenceRule: null,
+        cancelledDates: [],
+        channelId: SOFTWARE_VOICE,
+        audience: "public",
+        ...overrides,
     };
 }
 
@@ -109,9 +138,10 @@ function stubDiscord(
     opts: {
         failChannels?: boolean;
         channels?: typeof CHANNELS;
-        events?: typeof RAW_EVENTS;
+        events?: ReturnType<typeof discordEvent>[];
+        failEvents?: boolean;
         /** Audit-log payload; defaults to an empty log. Set `failAudit` to error. */
-        auditLogEntries?: { action_type: number; target_id: string }[];
+        auditLogEntries?: { id?: string; action_type: number; target_id: string }[];
         failAudit?: boolean;
     } = {},
 ) {
@@ -132,6 +162,9 @@ function stubDiscord(
             return new Response(JSON.stringify({ audit_log_entries: opts.auditLogEntries ?? [] }), { status: 200 });
         }
         if (url.includes("/scheduled-events")) {
+            if (opts.failEvents) {
+                return new Response("nope", { status: 500 });
+            }
             return new Response(JSON.stringify(opts.events ?? RAW_EVENTS), { status: 200 });
         }
         return new Response("unexpected", { status: 404 });
@@ -142,27 +175,28 @@ function stubDiscord(
 async function get(
     path: string,
     opts: {
-        kv?: ReturnType<typeof makeKv>;
+        db?: FakeD1;
         failChannels?: boolean;
+        failEvents?: boolean;
         method?: string;
         env?: Record<string, string>;
         /** Sets the request's `Origin` header, which is what CORS keys off. */
         origin?: string;
     } = {},
 ) {
-    const kv = opts.kv ?? makeKv();
+    const db = opts.db ?? makeDb();
     stubDiscord(opts);
     const { ctx, promises } = makeCtx();
     const headers = new Headers();
     if (opts.origin) headers.set("Origin", opts.origin);
     const res = await worker.fetch(
         new Request(`https://worker.test${path}`, { method: opts.method ?? "GET", headers }),
-        { ...ENV, ...opts.env, EVENTS_KV: kv } as never,
+        { ...ENV, ...opts.env, EVENTS_DB: db } as never,
         ctx as never,
     );
-    // Let fire-and-forget KV writes settle so assertions can inspect them.
+    // Let fire-and-forget D1 persistence settle so assertions can inspect it.
     await Promise.all(promises);
-    return { res, kv };
+    return { res, db };
 }
 
 const realFetch = global.fetch;
@@ -237,7 +271,7 @@ describe("route -> audience wiring", () => {
 
         const res = await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...env, EVENTS_KV: makeKv() } as never,
+            { ...env, EVENTS_DB: makeDb() } as never,
             ctx as never,
         );
         const body = (await res.json()) as { id: string }[];
@@ -256,7 +290,7 @@ describe("past-event retention", () => {
     // single request can never distinguish "archived" from "still in Discord's
     // list".
     //
-    // WARNING: The stored side of the cache is a NORMALIZED `CalendarEvent` (what
+    // WARNING: The stored side of the store is a NORMALIZED `CalendarEvent` (what
     // `normalizeEvents` produced on a previous request), not a raw Discord
     // payload. Seeding raw payloads here would exercise a shape the Worker
     // never actually writes.
@@ -270,7 +304,7 @@ describe("past-event retention", () => {
         return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
     }
     /** One normalized, already-ended event as the Worker would have stored it. */
-    function storedPastEvent(id: string, name: string, overrides: Record<string, unknown> = {}) {
+    function storedPastEvent(id: string, name: string, overrides: Partial<CalendarEvent> = {}): CalendarEvent {
         return {
             id,
             name,
@@ -290,31 +324,26 @@ describe("past-event retention", () => {
         };
     }
 
-    /** Seed a stale cache entry holding `stored`, then refetch `fresh`. */
+    /** Seed a stale store holding `stored`, then refetch `fresh`. */
     async function refetch(opts: {
-        stored: Record<string, unknown>[];
+        stored: CalendarEvent[];
         fresh?: ReturnType<typeof discordEvent>[];
         env?: Record<string, string>;
         path?: string;
         /** Audit log to serve alongside the fresh events. */
-        auditLogEntries?: { action_type: number; target_id: string }[];
+        auditLogEntries?: { id?: string; action_type: number; target_id: string }[];
         failAudit?: boolean;
     }) {
-        const kv = makeKv({
-            "events:v2": {
-                fetchedAt: Date.now() - 600_000, // > ENV.CACHE_TTL_SECONDS (60)
-                events: opts.stored,
-            },
-        });
+        const db = makeDb({ fetchedAt: Date.now() - 600_000, events: opts.stored });
         stubDiscord({ events: opts.fresh ?? [], auditLogEntries: opts.auditLogEntries, failAudit: opts.failAudit });
         const { ctx, promises } = makeCtx();
         const res = await worker.fetch(
             new Request(`https://worker.test${opts.path ?? "/events"}`),
-            { ...ENV, ...opts.env, EVENTS_KV: kv } as never,
+            { ...ENV, ...opts.env, EVENTS_DB: db } as never,
             ctx as never,
         );
         await Promise.all(promises);
-        return { body: (await res.json()) as { id: string; name?: string; status?: string }[], kv };
+        return { body: (await res.json()) as { id: string; name?: string; status?: string }[], db };
     }
 
     it("keeps a past event after Discord stops reporting it", async () => {
@@ -416,31 +445,19 @@ describe("past-event retention", () => {
         expect(body.map((e) => e.id)).toContain("ancient");
     });
 
-    it("writes the archive with NO expiry while retention is unbounded", async () => {
-        // WARNING: The failure this guards is silent and total. If the key carried
-        // an expiry while the archive is meant to live forever, the whole
-        // history would lapse and the next request would archive only what
-        // Discord still reports -- past events would vanish again, which is
-        // the exact bug this feature fixes.
-        const kv = makeKv();
-        let putOptions: unknown;
-        const spyKv = {
-            ...kv,
-            async put(key: string, value: string, options?: unknown) {
-                putOptions = options;
-                return kv.put(key, value);
-            },
-        };
-        stubDiscord();
+    it("persists history with no expiry semantics while retention is unbounded", async () => {
+        // WARNING: The failure this guards is silent and total. Nothing expires
+        // rows: every event the Worker has seen stays in the events table until
+        // RETENTION_DAYS opts in. This asserts the row lands in D1 with no
+        // write skipped.
+        const db = makeDb({ fetchedAt: null, events: [storedPastEvent("kept-1", "Kept Event")] });
+        stubDiscord({ events: [] });
         const { ctx, promises } = makeCtx();
-        await worker.fetch(
-            new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: spyKv } as never,
-            ctx as never,
-        );
+        await worker.fetch(new Request("https://worker.test/events"), { ...ENV, EVENTS_DB: db } as never, ctx as never);
         await Promise.all(promises);
 
-        expect(putOptions).toBeUndefined();
+        expect(db.eventRows.has("kept-1")).toBe(true);
+        expect(db.stateRow.fetched_at).not.toBeNull();
     });
 
     it("serves a retained officer event on the officer route", async () => {
@@ -514,10 +531,10 @@ describe("past-event retention", () => {
         // The archive is only useful if it is written back -- a merge that is
         // served but not stored would collapse back to Discord's view on the
         // following refresh.
-        const { kv } = await refetch({ stored: [storedPastEvent("completed-1", "Week 3 Build Session")] });
-        const written = kv.writes["events:v2"] as { events: { id: string }[] };
+        const { db } = await refetch({ stored: [storedPastEvent("completed-1", "Week 3 Build Session")] });
 
-        expect(written.events.map((e) => e.id)).toContain("completed-1");
+        expect(db.eventRows.has("completed-1")).toBe(true);
+        expect(db.eventRows.get("completed-1")?.status).toBe("completed");
     });
 });
 
@@ -527,12 +544,12 @@ describe("deleting an event removes it from the calendar", () => {
     // identically from that endpoint. The guild audit log is the only place the
     // distinction exists, so the Worker reads it on every refresh and drops the
     // events it names. These tests drive the real handler, which is the only
-    // way to observe the whole path (list + audit -> merge -> KV write).
+    // way to observe the whole path (list + audit -> merge -> D1 write).
 
     function daysFromNow(days: number): string {
         return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
     }
-    function storedEvent(id: string, startDays: number) {
+    function storedEvent(id: string, startDays: number): CalendarEvent {
         return {
             id,
             name: id,
@@ -552,25 +569,23 @@ describe("deleting an event removes it from the calendar", () => {
     }
     const DELETE = 102;
 
-    /** Seed a stale cache with `stored`, serve `fresh` + an audit log, refetch. */
+    /** Seed a stale store with `stored`, serve `fresh` + an audit log, refetch. */
     async function refetch(opts: {
-        stored: Record<string, unknown>[];
+        stored: CalendarEvent[];
         fresh?: ReturnType<typeof discordEvent>[];
-        auditLogEntries?: { action_type: number; target_id: string }[];
+        auditLogEntries?: { id?: string; action_type: number; target_id: string }[];
         failAudit?: boolean;
     }) {
-        const kv = makeKv({
-            "events:v2": { fetchedAt: Date.now() - 600_000, events: opts.stored },
-        });
+        const db = makeDb({ fetchedAt: Date.now() - 600_000, events: opts.stored });
         stubDiscord({ events: opts.fresh ?? [], auditLogEntries: opts.auditLogEntries, failAudit: opts.failAudit });
         const { ctx, promises } = makeCtx();
         const res = await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
         await Promise.all(promises);
-        return { body: (await res.json()) as { id: string }[], kv };
+        return { body: (await res.json()) as { id: string }[], db };
     }
 
     /**
@@ -582,22 +597,20 @@ describe("deleting an event removes it from the calendar", () => {
      * they decode the body.
      */
     async function refetchIcs(opts: {
-        stored: Record<string, unknown>[];
-        auditLogEntries?: { action_type: number; target_id: string }[];
+        stored: CalendarEvent[];
+        auditLogEntries?: { id?: string; action_type: number; target_id: string }[];
         path: string;
     }) {
-        const kv = makeKv({
-            "events:v2": { fetchedAt: Date.now() - 600_000, events: opts.stored },
-        });
+        const db = makeDb({ fetchedAt: Date.now() - 600_000, events: opts.stored });
         stubDiscord({ auditLogEntries: opts.auditLogEntries });
         const { ctx, promises } = makeCtx();
         const res = await worker.fetch(
             new Request(`https://worker.test${opts.path}`),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
         await Promise.all(promises);
-        return { text: await res.text(), kv };
+        return { text: await res.text(), db };
     }
 
     it("drops an event the audit log says was deleted", async () => {
@@ -624,14 +637,13 @@ describe("deleting an event removes it from the calendar", () => {
 
     it("persists the deletion, so the NEXT request does not resurrect it", async () => {
         // A deletion that is served but not written back would come straight
-        // back from KV on the following refresh.
-        const { kv } = await refetch({
+        // back from the events table on the following refresh.
+        const { db } = await refetch({
             stored: [storedEvent("deleted-1", -7)],
             auditLogEntries: [{ action_type: DELETE, target_id: "deleted-1" }],
         });
-        const written = kv.writes["events:v2"] as { events: { id: string }[] };
 
-        expect(written.events.map((e) => e.id)).not.toContain("deleted-1");
+        expect(db.eventRows.has("deleted-1")).toBe(false);
     });
 
     it("keeps an event that merely completed", async () => {
@@ -661,21 +673,23 @@ describe("deleting an event removes it from the calendar", () => {
 
     it("reads the audit log only on a cache miss", async () => {
         // The audit read is a second Discord request, so it must not run on the
-        // warm path (which is pure reads today). It also adds no KV write.
-        const seeded = [{ ...discordEvent("public-1", "Software Work Session", SOFTWARE_VOICE), audience: "public" }];
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now(), events: seeded } });
+        // warm path (which is pure reads today). It also adds no D1 write.
+        const db = makeDb({
+            fetchedAt: Date.now(),
+            events: [storedCalendarEvent("public-1", { name: "Software Work Session" })],
+        });
         const calls = stubDiscord();
         const { ctx } = makeCtx();
 
         const res = await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
 
         expect(res.headers.get("X-Cache")).toBe("HIT");
         expect(calls.filter((u) => u.includes("/audit-logs"))).toHaveLength(0);
-        expect(kv.writes).toEqual({});
+        expect(db.writes).toEqual([]);
     });
 
     it("queries only the deletion action type, and stops after one page when fewer than 100 entries return", async () => {
@@ -684,15 +698,12 @@ describe("deleting an event removes it from the calendar", () => {
         // read. Also verifies F7: a partial page (< 100) stops pagination
         // without issuing a second empty &before= call.
         const calls = stubDiscord({
-            auditLogEntries: [{ id: "900000000000000001", action_type: 102, target_id: "deleted-1" }] as unknown as {
-                action_type: number;
-                target_id: string;
-            }[],
+            auditLogEntries: [{ id: "900000000000000001", action_type: 102, target_id: "deleted-1" }],
         });
         const { ctx } = makeCtx();
         await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: makeKv() } as never,
+            { ...ENV, EVENTS_DB: makeDb() } as never,
             ctx as never,
         );
 
@@ -713,7 +724,7 @@ describe("deleting an event removes it from the calendar", () => {
     // This holds only because `handleGetIcs` and `handleGetEvents` share
     // `loadEvents`, so the merge (and therefore the deletion) is applied once,
     // before either has filtered. If that shared call is ever split -- e.g. an
-    // .ics-specific cache path -- these tests are what will fail.
+    // .ics-specific read path -- these tests are what will fail.
 
     it("removes a deleted event from the .ics feed", async () => {
         const { text } = await refetchIcs({
@@ -799,11 +810,12 @@ describe("unconfigured officer channel", () => {
         expect(res.headers.get("X-Audience-Configured")).toBe("true");
     });
 
-    it("does not write the event cache while unconfigured", async () => {
+    it("does not write the event store while unconfigured", async () => {
         // Nothing is served, so it would be misleading to persist a result
         // computed under a broken configuration.
-        const { kv } = await get("/events", { env: unconfigured });
-        expect(kv.writes["events:v2"]).toBeUndefined();
+        const { db } = await get("/events", { env: unconfigured });
+        expect(db.writeCount).toBe(0);
+        expect(db.stateRow.fetched_at).toBeNull();
     });
 
     it("treats whitespace-only as unconfigured, not as a channel id", async () => {
@@ -814,185 +826,184 @@ describe("unconfigured officer channel", () => {
 });
 
 describe("caching", () => {
-    it("caches the FULL event set, so officer routes can be served from cache", async () => {
-        const { kv } = await get("/events");
-        const cached = kv.writes["events:v2"] as { events: { id: string; audience: string }[] };
+    it("persists the FULL event set, so officer routes can be served from the store", async () => {
+        const { db } = await get("/events");
         // Storing only the public subset would force the officer routes to hit
         // Discord on every request.
-        expect(cached.events.map((e) => e.id).sort()).toEqual(["officer-1", "public-1"]);
-        expect(cached.events.find((e) => e.id === "officer-1")?.audience).toBe("officer");
+        expect(Array.from(db.eventRows.keys()).sort()).toEqual(["officer-1", "public-1"]);
+        expect(db.eventRows.get("officer-1")?.audience).toBe("officer");
     });
 
-    it("stamps the entry with fetchedAt so freshness survives a long-lived key", async () => {
-        // The key expires on the RETENTION window, not the cache TTL, so
-        // freshness has to live in the value. Without this stamp every request
-        // after the first would look "fresh" for days.
+    it("stamps store_state.fetched_at so freshness survives across requests", async () => {
         const before = Date.now();
-        const { kv } = await get("/events");
-        const cached = kv.writes["events:v2"] as { fetchedAt: number };
-        expect(typeof cached.fetchedAt).toBe("number");
-        expect(cached.fetchedAt).toBeGreaterThanOrEqual(before);
-        expect(cached.fetchedAt).toBeLessThanOrEqual(Date.now());
+        const { db } = await get("/events");
+        const fetchedAt = db.stateRow.fetched_at;
+        expect(typeof fetchedAt).toBe("number");
+        expect(fetchedAt).toBeGreaterThanOrEqual(before);
+        expect(fetchedAt).toBeLessThanOrEqual(Date.now());
     });
 
-    it("reports X-Cache: MISS on a cold cache and HIT when warm", async () => {
+    it("reports X-Cache: MISS on a cold store and HIT when fresh", async () => {
         expect((await get("/events")).res.headers.get("X-Cache")).toBe("MISS");
         expect((await get("/officers/events")).res.headers.get("X-Cache")).toBe("MISS");
+
+        const warm = makeDb({ fetchedAt: Date.now(), events: [storedCalendarEvent("public-1")] });
+        expect((await get("/events", { db: warm })).res.headers.get("X-Cache")).toBe("HIT");
     });
 
-    it("filters correctly from a warm cache without refetching Discord", async () => {
-        // Seed a warm cache containing an officer event, then request the
+    it("filters correctly from a warm store without refetching Discord or writing D1", async () => {
+        // Seed a warm store containing an officer event, then request the
         // PUBLIC route. This is the case that would leak if filtering were
         // skipped on the hit path.
-        const seeded = [
-            { ...discordEvent("public-1", "Software Work Session", SOFTWARE_VOICE), audience: "public" },
-            { ...discordEvent("officer-1", "Officer Budget Review", OFFICER_VOICE), audience: "officer" },
-        ];
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now(), events: seeded } });
+        const db = makeDb({
+            fetchedAt: Date.now(),
+            events: [
+                storedCalendarEvent("public-1", { name: "Software Work Session", channelId: SOFTWARE_VOICE }),
+                storedCalendarEvent("officer-1", {
+                    name: "Officer Budget Review",
+                    channelId: OFFICER_VOICE,
+                    audience: "officer",
+                }),
+            ],
+        });
         const calls = stubDiscord({ failChannels: true });
         const { ctx } = makeCtx();
 
         const res = await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
         const body = (await res.json()) as { id: string }[];
 
         expect(res.headers.get("X-Cache")).toBe("HIT");
         expect(body.map((e) => e.id)).toEqual(["public-1"]);
-        // No Discord traffic at all -- the cache was warm.
+        // No Discord traffic and no D1 writes at all -- the store was fresh.
         expect(calls).toHaveLength(0);
+        expect(db.writeCount).toBe(0);
+        expect(db.writes).toEqual([]);
     });
 
-    it("re-reads KV without cacheTtl when the edge-cached entry is stale, skipping Discord if fresh", async () => {
-        const freshEvents = [{ ...discordEvent("public-1", "Fresh From KV", SOFTWARE_VOICE), audience: "public" }];
-        const staleEvents = [{ ...discordEvent("public-1", "Stale From PoP", SOFTWARE_VOICE), audience: "public" }];
-        const kv = {
-            writes: {} as Record<string, unknown>,
-            async get(_key: string, options?: { type?: string; cacheTtl?: number }) {
-                if (options?.cacheTtl !== undefined) {
-                    return { fetchedAt: Date.now() - 120_000, events: staleEvents };
-                }
-                return { fetchedAt: Date.now(), events: freshEvents };
-            },
-            async put(key: string, value: string) {
-                this.writes[key] = JSON.parse(value);
-            },
-        };
+    it("serves a fresh store in one batch of three SELECTs with zero D1 writes", async () => {
+        const db = makeDb({
+            fetchedAt: Date.now(),
+            events: [storedCalendarEvent("public-1", { name: "Fresh From D1" })],
+        });
         const calls = stubDiscord();
         const { ctx } = makeCtx();
 
         const res = await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
         const body = (await res.json()) as { name: string }[];
 
         expect(res.headers.get("X-Cache")).toBe("HIT");
-        expect(body.map((e) => e.name)).toEqual(["Fresh From KV"]);
+        expect(body.map((e) => e.name)).toEqual(["Fresh From D1"]);
         expect(calls).toHaveLength(0);
-        expect(kv.writes).toEqual({});
+        expect(db.writeCount).toBe(0);
+        expect(db.batchCalls).toBe(1);
+        expect(db.batchSizes).toEqual([3]);
     });
 
-    it("refetches once the entry is older than the TTL", async () => {
-        // Freshness is `now - fetchedAt >= TTL`, NOT "the key is still there".
-        // The key outlives the TTL by design, so this is what keeps the write
-        // rate at 86400/TTL instead of collapsing to one fetch per retention
-        // window.
-        const stale = [{ ...discordEvent("public-1", "Stale Copy", SOFTWARE_VOICE), audience: "public" }];
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now() - 120_000, events: stale } });
+    it("refetches once fetched_at is older than the TTL", async () => {
+        // Freshness is `now - fetched_at < CACHE_TTL_SECONDS * 1000`, so a
+        // 120s-old store with a 60s TTL is stale.
+        const db = makeDb({
+            fetchedAt: Date.now() - 120_000,
+            events: [storedCalendarEvent("public-1", { name: "Stale Copy" })],
+        });
         const calls = stubDiscord();
         const { ctx } = makeCtx();
 
         const res = await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
 
-        // ENV.CACHE_TTL_SECONDS is 60, so a 120s-old entry is stale.
+        // ENV.CACHE_TTL_SECONDS is 60, so a 120s-old store is stale.
         expect(res.headers.get("X-Cache")).toBe("MISS");
         expect(calls.filter((u) => u.includes("/scheduled-events"))).toHaveLength(1);
     });
 
-    it("treats a legacy bare-array entry as stale rather than serving it forever", async () => {
-        // An entry written by a pre-retention Worker has no fetchedAt. Reading
-        // it as infinitely stale refetches and rewrites it in the new shape,
-        // instead of either dropping history or serving stale data for days.
-        const legacy = [{ ...discordEvent("public-1", "Software Work Session", SOFTWARE_VOICE), audience: "public" }];
-        const kv = makeKv({ "events:v2": legacy });
-        const calls = stubDiscord();
-        const { ctx } = makeCtx();
+    it("serves MISS and never persists from an unseeded store", async () => {
+        // Safety rule 2: until the seed has marked the store authoritative, a
+        // read computes the merged set in memory but writes nothing.
+        const db = makeDb({ seeded: false });
+        const res = await get("/events", { db });
 
-        const res = await worker.fetch(
-            new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: kv } as never,
-            ctx as never,
-        );
-
-        expect(res.headers.get("X-Cache")).toBe("MISS");
-        expect(calls.filter((u) => u.includes("/scheduled-events"))).toHaveLength(1);
-        // ...and the entry is upgraded in place.
-        expect((kv.writes["events:v2"] as { fetchedAt: number }).fetchedAt).toBeGreaterThan(0);
+        expect(res.res.headers.get("X-Cache")).toBe("MISS");
+        expect(((await res.res.json()) as { id: string }[]).map((e) => e.id)).toEqual(["public-1"]);
+        expect(res.db.writeCount).toBe(0);
+        expect(res.db.eventRows.size).toBe(0);
+        expect(res.db.stateRow.fetched_at).toBeNull();
     });
 });
 
-describe("KV write budget", () => {
-    // WARNING: The Workers KV FREE TIER allows 1,000 WRITES/day (reads are 100,000,
-    // never the constraint). A cache MISS is what costs a write, so the budget
-    // is a function of the TTL:
-    //
-    //     writes/day = (86400 / TTL) * writes per miss
-    //
-    // Three things regress this silently, and all three did at once in
-    // production, where a 60s TTL with 2 writes per miss came to ~2,880
-    // writes/day -- the calendar went empty and stayed empty until 00:00 UTC,
-    // because a failed write means the entry never lands and every following
-    // request is another miss. These tests pin each factor.
-    it("costs exactly ONE write per cache miss", async () => {
-        // The single most important number here. Fetching the channel list on
-        // this path and caching it too used to make this 2, which is what put
-        // the Worker over budget. Classification compares `channel_id` against
-        // the officer channel, so the channel list is only needed by
-        // `/audiences` -- do not reintroduce a second write here.
-        const { kv } = await get("/events");
-        expect(Object.keys(kv.writes)).toEqual(["events:v2"]);
+describe("D1 write budget", () => {
+    // WARNING: A stale read hits Discord once (scheduled events) plus one
+    // best-effort audit page, then persists the merged diff plus the state row
+    // in ONE commit sequence. A fresh HIT performs one batch of three SELECTs
+    // and zero writes. Both numbers are pinned here because a regression (a
+    // write on the hit path, a second persist per miss, a per-route write)
+    // multiplies D1 row writes and Discord rate-limit exposure.
+    it("persists a stale miss once: one Discord event GET, one audit GET, one commit sequence", async () => {
+        const db = makeDb({ fetchedAt: Date.now() - 600_000 });
+        const calls = stubDiscord();
+        const { ctx, promises } = makeCtx();
+
+        const res = await worker.fetch(
+            new Request("https://worker.test/events"),
+            { ...ENV, EVENTS_DB: db } as never,
+            ctx as never,
+        );
+        await Promise.all(promises);
+
+        expect(res.headers.get("X-Cache")).toBe("MISS");
+        expect(calls.filter((u) => u.includes("/scheduled-events"))).toHaveLength(1);
+        expect(calls.filter((u) => u.includes("/audit-logs"))).toHaveLength(1);
+        // Two event upserts + one final state-upsert batch = one persist sequence.
+        expect(db.batchCalls).toBe(3);
+        expect(db.batchSizes).toEqual([3, 2, 1]);
+        expect(db.writes.map((w) => w.kind)).toEqual(["upsert-event", "upsert-event", "upsert-state"]);
     });
 
-    it("writes the SAME key on every route, so the count stays 1", async () => {
+    it("persists the SAME full set on every route, so the write count stays 1", async () => {
         const paths = ["/events", "/calendar.ics", "/officers/events", "/officers/calendar.ics"];
         for (const path of paths) {
-            const { kv } = await get(path);
-            expect(Object.keys(kv.writes)).toEqual(["events:v2"]);
+            const { db } = await get(path);
+            expect(Array.from(db.eventRows.keys()).sort()).toEqual(["officer-1", "public-1"]);
+            expect(db.writes.map((w) => w.kind)).toEqual(["upsert-event", "upsert-event", "upsert-state"]);
         }
     });
 
     it("writes nothing at all on a cache hit", async () => {
-        // A warm cache must be pure reads, or the budget scales with traffic
-        // rather than with time.
-        const seeded = [{ ...discordEvent("public-1", "Software Work Session", SOFTWARE_VOICE), audience: "public" }];
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now(), events: seeded } });
-        stubDiscord();
+        // A fresh store must be pure reads, or the write count scales with
+        // traffic rather than with time.
+        const db = makeDb({
+            fetchedAt: Date.now(),
+            events: [storedCalendarEvent("public-1", { name: "Software Work Session" })],
+        });
+        const calls = stubDiscord();
         const { ctx } = makeCtx();
         const res = await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: kv } as never,
+            { ...ENV, EVENTS_DB: db } as never,
             ctx as never,
         );
 
         expect(res.headers.get("X-Cache")).toBe("HIT");
-        expect(kv.writes).toEqual({});
+        expect(db.writes).toEqual([]);
+        expect(db.writeCount).toBe(0);
+        expect(calls).toHaveLength(0);
     });
 
-    it("still writes exactly one key per miss with retention enabled", async () => {
-        // The retention config changes the key's lifetime and value size, not
-        // the write count. This is the regression that would matter most: a
-        // second key (e.g. a separate archive key) doubles writes/day and puts
-        // the free tier over budget, which blanks the calendar until 00:00 UTC.
-        // Asserted both with unbounded retention (the default) and with an
-        // explicit window.
+    it("still persists once per miss with retention enabled", async () => {
+        // Retention only changes which stored events survive the merge; it does
+        // not add a second write path. Asserted both with unbounded retention
+        // (the default) and with an explicit window.
         //
         // WARNING: The array is annotated rather than inlined into the `for`. Without
         // it TypeScript widens `[{}, { RETENTION_DAYS: "365" }]` to a union whose
@@ -1001,18 +1012,18 @@ describe("KV write budget", () => {
         // expects -- so an empty case cannot be written as a bare `{}`.
         const retentionCases: Record<string, string>[] = [{}, { RETENTION_DAYS: "365" }];
         for (const env of retentionCases) {
-            const { kv } = await get("/events", { env });
-            expect(Object.keys(kv.writes)).toEqual(["events:v2"]);
+            const { db } = await get("/events", { env });
+            const stateWrites = db.writes.filter((w) => w.kind === "upsert-state");
+            expect(stateWrites).toHaveLength(1);
+            expect(db.batchCalls).toBe(3);
         }
     });
 
-    it("stays inside the daily write budget at the shipped TTL", async () => {
+    it("keeps the shipped TTL at or above the 180s floor", async () => {
         // Guards the actual config value, not just the code. `wrangler.jsonc` is
-        // the deploy source of truth, so read it off disk: someone lowering the
-        // TTL for "fresher events" is the likeliest way to break this, and
-        // nothing else in the suite would notice. 180s is the accepted floor --
-        // it buys 3-minute refreshes at ~2x write headroom. Below that the
-        // margin stops absorbing retries and redeploys.
+        // the deploy source of truth, so read it off disk: the TTL still governs
+        // the Discord refetch cadence (and so D1 writes and Discord rate-limit
+        // exposure), and 180s is the accepted floor.
         const { readFileSync } = await import("node:fs");
         const { resolve } = await import("node:path");
         const wrangler = readFileSync(resolve(__dirname, "../../../worker/wrangler.jsonc"), "utf8");
@@ -1020,22 +1031,16 @@ describe("KV write budget", () => {
         if (!match) throw new Error("CACHE_TTL_SECONDS not found in worker/wrangler.jsonc");
 
         const ttl = Number(match[1]);
-        const writesPerMiss = 1;
-        const writesPerDay = Math.ceil(86400 / ttl) * writesPerMiss;
-
         expect(ttl).toBeGreaterThanOrEqual(180);
-        // Leave real headroom: deploys, retries, and clock skew all consume
-        // writes, and the failure mode is a blank calendar rather than an error.
-        expect(writesPerDay).toBeLessThan(1000);
     });
 
-    it("keeps the fallback TTL safe when the var is missing or malformed", async () => {
-        // parseTtlSeconds falls back when the var is absent/unparseable. If that
-        // default were ever lowered to something aggressive, a misconfigured
-        // deploy would blow the budget with no visible cause.
+    it("still persists once per miss when the TTL var is missing or malformed", async () => {
+        // parseTtlSeconds falls back to 180s when the var is absent/unparseable.
+        // A malformed value must not break freshness or skip the state stamp.
         for (const ttl of [undefined, "", "abc", "0", "-5"]) {
-            const { kv } = await get("/events", { env: ttl === undefined ? {} : { CACHE_TTL_SECONDS: ttl } });
-            expect(Object.keys(kv.writes)).toEqual(["events:v2"]);
+            const { db } = await get("/events", { env: ttl === undefined ? {} : { CACHE_TTL_SECONDS: ttl } });
+            expect(db.writes.filter((w) => w.kind === "upsert-state")).toHaveLength(1);
+            expect(db.stateRow.fetched_at).not.toBeNull();
         }
     });
 });
@@ -1069,12 +1074,116 @@ describe("degraded channel fetch", () => {
         const { ctx } = makeCtx();
         await worker.fetch(
             new Request("https://worker.test/events"),
-            { ...ENV, EVENTS_KV: makeKv() } as never,
+            { ...ENV, EVENTS_DB: makeDb() } as never,
             ctx as never,
         );
 
         expect(calls.filter((u) => u.includes("/channels"))).toHaveLength(0);
         expect(calls.filter((u) => u.includes("/scheduled-events"))).toHaveLength(1);
+    });
+});
+
+describe("event store unavailable", () => {
+    const ROUTES = ["/events", "/officers/events", "/calendar.ics", "/officers/calendar.ics"];
+
+    it("502s with the existing body when EVENTS_DB is unbound", async () => {
+        // WARNING: Never an empty 200 list -- a missing binding is a store
+        // failure, and serving [] would look like an empty calendar.
+        for (const path of ROUTES) {
+            const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+            stubDiscord();
+            const { ctx } = makeCtx();
+            const env = { ...ENV } as Record<string, unknown>;
+            delete env.EVENTS_DB;
+            const res = await worker.fetch(new Request(`https://worker.test${path}`), env as never, ctx as never);
+            expect(res.status).toBe(502);
+            expect((await res.json()) as unknown).toEqual({ error: "discord upstream unavailable" });
+            expect(res.headers.get("Cache-Control")).toBe("no-store");
+            expect(errorSpy).toHaveBeenCalledWith("event store unavailable: EVENTS_DB is not bound");
+            errorSpy.mockRestore();
+        }
+    });
+
+    it("502s with the existing body when D1 throws on a read", async () => {
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        const db = makeDb({ fetchedAt: null });
+        db.failWhen = () => true;
+        const { res } = await get("/events", { db });
+        expect(res.status).toBe(502);
+        expect((await res.json()) as unknown).toEqual({ error: "discord upstream unavailable" });
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("event store unavailable:"));
+        errorSpy.mockRestore();
+    });
+
+    it("502s when Discord's scheduled-events fetch fails on a stale read, with no D1 writes", async () => {
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        const db = makeDb({ fetchedAt: null });
+        const { res } = await get("/events", { db, failEvents: true });
+
+        expect(res.status).toBe(502);
+        expect((await res.json()) as unknown).toEqual({ error: "discord upstream unavailable" });
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(db.writeCount).toBe(0);
+        expect(errorSpy).toHaveBeenCalledWith("event store unavailable: discord upstream returned 500");
+        errorSpy.mockRestore();
+    });
+
+    it("keeps serving a fresh store even when Discord is down", async () => {
+        // Freshness is what keeps a Discord outage from blanking the calendar.
+        const db = makeDb({
+            fetchedAt: Date.now(),
+            events: [storedCalendarEvent("public-1", { name: "Software Work Session" })],
+        });
+        const { res } = await get("/events", { db, failEvents: true });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("X-Cache")).toBe("HIT");
+        expect(((await res.json()) as { id: string }[]).map((e) => e.id)).toEqual(["public-1"]);
+    });
+
+    it("keeps the 200 response with merged events when D1 persist fails after a stale read", async () => {
+        // A persist error is logged and must not change the response; the
+        // unchanged fetched_at makes the next request retry.
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        const db = makeDb({ fetchedAt: null });
+        db.failWhen = (_sql, _params, isWrite) => isWrite;
+        const res = await get("/events", { db });
+
+        expect(res.res.status).toBe(200);
+        expect(res.res.headers.get("X-Cache")).toBe("MISS");
+        expect(((await res.res.json()) as { id: string }[]).map((e) => e.id)).toEqual(["public-1"]);
+        expect(db.stateRow.fetched_at).toBeNull();
+        expect(
+            errorSpy.mock.calls.some((args) => String(args[0]).startsWith("event store refresh persist failed:")),
+        ).toBe(true);
+        errorSpy.mockRestore();
+    });
+});
+
+describe("response contract", () => {
+    it("keeps status, headers, and body shape on the JSON routes", async () => {
+        for (const path of ["/events", "/officers/events"]) {
+            const { res } = await get(path);
+            expect(res.status).toBe(200);
+            expect(res.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+            expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+            expect(res.headers.get("X-Cache")).toBe("MISS");
+            expect(res.headers.get("X-Audience")).toBe(path === "/events" ? "public" : "officer");
+            expect(res.headers.get("X-Audience-Configured")).toBe("true");
+            expect(Array.isArray(await res.json())).toBe(true);
+        }
+    });
+
+    it("keeps status, headers, and Content-Disposition on the .ics routes", async () => {
+        for (const path of ["/calendar.ics", "/officers/calendar.ics"]) {
+            const { res } = await get(path);
+            expect(res.status).toBe(200);
+            expect(res.headers.get("Content-Type")).toBe("text/calendar; charset=utf-8");
+            expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+            expect(res.headers.get("Content-Disposition")).toBe('inline; filename="autoboat.ics"');
+            expect(res.headers.get("X-Cache")).toBe("MISS");
+            expect(await res.text()).toContain("BEGIN:VCALENDAR");
+        }
     });
 });
 
