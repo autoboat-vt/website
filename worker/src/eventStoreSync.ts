@@ -157,13 +157,26 @@ export async function persistRefresh(
 }
 
 /**
+ * Minimal request context `refreshEventStore` depends on.
+ *
+ * Persistence is scheduled through `waitUntil` only, so the function declares
+ * just that one member rather than the full ambient `ExecutionContext`. Like
+ * `EventDb` in `eventStore.ts` and `GalleryKv` in `gallerySync.ts`, this
+ * documents exactly which context surface the module relies on and lets tests
+ * pass a bare context object; a real `ExecutionContext` still satisfies it.
+ */
+export interface WaitUntilContext {
+    waitUntil(promise: Promise<unknown>): void;
+}
+
+/**
  * Load the event set for the read routes, refreshing from Discord when the
  * stored `fetched_at` is stale.
  *
  * Throws on an unbound `EVENTS_DB`, a D1 query error, or a Discord fetch
  * failure; the route handlers catch and return the existing 502 response.
  */
-export async function refreshEventStore(env: Env, ctx: ExecutionContext, now: Date): Promise<RefreshResult> {
+export async function refreshEventStore(env: Env, ctx: WaitUntilContext, now: Date): Promise<RefreshResult> {
     const db = env.EVENTS_DB;
     if (!db) throw new EventStoreUnavailableError("EVENTS_DB is not bound");
 
