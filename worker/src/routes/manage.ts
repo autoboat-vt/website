@@ -31,6 +31,7 @@ import {
     managementError,
     managementJson,
     WORKER_USER_AGENT,
+    type WorkerContext,
 } from "./shared";
 
 const OAUTH_REQUIRED_CONFIG = [
@@ -271,7 +272,7 @@ async function persistManageWrite(
 }
 
 /** `POST /manage/events` -- create a guild scheduled event. */
-export async function handleCreateEvent(env: Env, ctx: ExecutionContext, request: Request): Promise<Response> {
+export async function handleCreateEvent(env: Env, ctx: WorkerContext, request: Request): Promise<Response> {
     const auth = await verifySession(env.SESSION_SECRET, bearerToken(request.headers.get("Authorization")));
     if (!auth.ok) return managementError(env, 401, auth.reason);
     if (!auth.payload.canCreateEvents) {
@@ -323,7 +324,7 @@ export async function handleCreateEvent(env: Env, ctx: ExecutionContext, request
 /** `DELETE /manage/events/{id}` -- delete a guild scheduled event. */
 export async function handleDeleteEvent(
     env: Env,
-    ctx: ExecutionContext,
+    ctx: WorkerContext,
     request: Request,
     eventId: string,
 ): Promise<Response> {

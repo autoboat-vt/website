@@ -26,6 +26,7 @@ import {
     managementJson,
     timingSafeEqualStrings,
     WORKER_USER_AGENT,
+    type WorkerContext,
 } from "./shared";
 
 const DEFAULT_SITE_ORIGIN = "https://autoboat.aoe.vt.edu";
@@ -247,7 +248,7 @@ export async function handleGetGalleryPhotoPage(
 }
 
 /** `GET /gallery` -- the public gallery manifest. */
-export async function handleGetGalleryManifest(env: Env, ctx: ExecutionContext, now: Date): Promise<Response> {
+export async function handleGetGalleryManifest(env: Env, ctx: WorkerContext, now: Date): Promise<Response> {
     const missing = missingDriveConfig(env);
     if (missing.length > 0) {
         return jsonResponse(

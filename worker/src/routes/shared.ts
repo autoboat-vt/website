@@ -5,6 +5,19 @@
 
 import { KEEP_FOREVER_MS } from "../archive";
 
+/**
+ * Minimal request context the Worker's fetch/scheduled handlers and the route
+ * helpers depend on: only `waitUntil` is used.
+ *
+ * Declared structurally (like `EventDb` in `eventStore.ts` and `GalleryKv` in
+ * `gallerySync.ts`) so route modules do not name the ambient `ExecutionContext`,
+ * tests can pass a bare `{ waitUntil }` object, and `index.ts` can still assert
+ * `satisfies ExportedHandler<Env>` -- a real `ExecutionContext` satisfies this.
+ */
+export interface WorkerContext {
+    waitUntil(promise: Promise<unknown>): void;
+}
+
 export interface Env {
     DISCORD_BOT_TOKEN: string;
     DISCORD_GUILD_ID: string;

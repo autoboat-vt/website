@@ -49,6 +49,7 @@ import {
     managementCorsHeaders,
     managementError,
     resolveAllowedOrigin,
+    type WorkerContext,
 } from "./routes/shared";
 
 export type { Env };
@@ -148,7 +149,7 @@ export function resolveRoute(
 }
 
 export default {
-    async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    async fetch(request: Request, env: Env, ctx: WorkerContext): Promise<Response> {
         const url = new URL(request.url);
         const pathname = url.pathname.replace(/\/+$/, "") || "/";
         const method = request.method.toUpperCase();
@@ -241,7 +242,7 @@ export default {
      *
      * A missing/unknown cron value runs both jobs (local dev, ad hoc triggers).
      */
-    async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    async scheduled(controller: { cron?: string }, env: Env, ctx: WorkerContext): Promise<void> {
         const cron = controller?.cron;
 
         if (cron !== RECONCILE_CRON) {

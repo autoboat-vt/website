@@ -56,8 +56,15 @@ Tables: `events`, `store_state` (`id = 1`), `pending_vanished`.
    so a fresh hit is one query and zero writes.
 8. `eventStore.ts` uses structural `EventDb`/`EventDbStatement` interfaces (like
    `GalleryKv`/`GalleryBucket`) instead of ambient `D1Database`; `D1Database` is
-   assignable to `EventDb`. `refreshEventStore` takes the structural
-   `WaitUntilContext` (`{ waitUntil(promise): void }`) for the same reason.
+   assignable to `EventDb`. Request context is structural too: `WorkerContext`
+   (`{ waitUntil(promise): void }`, exported from `routes/shared.ts`) is the
+   `ctx` type for the `fetch`/`scheduled` handlers in `index.ts`, the route
+   handlers in `routes/events.ts` / `manage.ts` / `gallery.ts`, and
+   `refreshEventStore` in `eventStoreSync.ts`. A real `ExecutionContext`
+   satisfies it, tests can pass a bare `{ waitUntil }`, and `index.ts` keeps
+   `satisfies ExportedHandler<Env>` to prove the handler shape still matches the
+   runtime contract. `scheduled`'s controller is `{ cron?: string }` (a missing
+   `cron` runs both jobs).
 9. `EventStoreUnavailableError` is thrown for an unbound `EVENTS_DB`; route
    handlers keep the existing 502 body `{"error":"discord upstream unavailable"}`
    because the contract requires the response shape to stay unchanged.
@@ -124,7 +131,7 @@ logic lives in `worker/src/eventStoreCli.ts` (`parseCliArgs`, `readDevVarsValue`
   `archive:status:v1`) were deleted from the production namespace on 2026-12-19.
   `telemetry:metrics:v1` is stale (no code reads it) and was left untouched.
 - Cutover: Worker deployed 2026-12-19 (D1 version `749cae63-...`, then
-  `83f60401-...` after the `GALLERY_KV` rename and `WaitUntilContext` refactor),
+  `83f60401-...` after the `GALLERY_KV` rename and the `WorkerContext` refactor),
   operator seeded the store (`seeded = 1`, 8 events), verified `/events`,
   `/officers/events`, `/calendar.ics` 200 with `X-Cache: HIT`; archive routes 404.
 - The old Discord archive channel `1577180088313839707` may still exist; it is

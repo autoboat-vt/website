@@ -30,6 +30,7 @@ import {
     jsonResponse,
     parseTtlSeconds,
     upstreamUnavailable,
+    type WorkerContext,
 } from "./shared";
 
 /** Default display name for the .ics feed when CALENDAR_NAME is unset. */
@@ -110,7 +111,7 @@ export async function fetchDiscordChannels(env: Env): Promise<DiscordChannel[] |
  */
 export async function loadEvents(
     env: Env,
-    ctx: ExecutionContext,
+    ctx: WorkerContext,
     now: Date,
     configured: boolean,
 ): Promise<{ events: CalendarEvent[]; cache: "HIT" | "MISS" }> {
@@ -149,7 +150,7 @@ export function filterByChannels(events: CalendarEvent[], channelIds: Set<string
 
 export async function handleGetEvents(
     env: Env,
-    ctx: ExecutionContext,
+    ctx: WorkerContext,
     audience: Audience,
     channelFilter: Set<string>,
 ): Promise<Response> {
@@ -194,7 +195,7 @@ function icsResponse(body: string, init: ResponseInit, env: Env): Response {
 /** `GET /calendar.ics` (and `/officers/calendar.ics`) -- the subscribable feed. */
 export async function handleGetIcs(
     env: Env,
-    ctx: ExecutionContext,
+    ctx: WorkerContext,
     audience: Audience,
     channelFilter: Set<string>,
 ): Promise<Response> {
