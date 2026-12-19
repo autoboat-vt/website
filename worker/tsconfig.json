@@ -12,7 +12,6 @@
         "noUnusedParameters": true,
         "noFallthroughCasesInSwitch": true,
         "noEmit": true,
-        "esModuleInterop": true,
         "isolatedModules": true,
         "moduleDetection": "force",
         "resolveJsonModule": true,
