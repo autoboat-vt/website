@@ -894,10 +894,6 @@
         gap: 0.5rem;
     }
 
-    /* The archive refresh sits beside the other header controls. It stays in
-       the flow (not absolutely positioned like the filter/subscribe panels) so
-       its inline status message can wrap under the button rather than
-       overlapping the month grid. */
     .calendar-nav-btn {
         display: inline-flex;
         align-items: center;
@@ -2764,83 +2760,6 @@
         font-size: 8px;
         fill: var(--color-hovercolor);
         opacity: 0.75;
-    }
-
-    /* The archive refresh sits BESIDE the other header controls, in the flow
-       rather than absolutely positioned like the filter/subscribe panels, so a
-       long message can never overlap the month grid. It is a ROW on purpose:
-       `.calendar-header__controls` centers its children vertically, so if the
-       status sat under the button this control would be the tallest child and
-       its button would ride up above its neighbors. */
-    .calendar-archive-refresh {
-        /* Containing block for the empty status line, which is visually hidden
-           rather than `display: none` (see below) and must not escape to
-           `.calendar-header`. */
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.5rem;
-    }
-
-    /* WARNING: Nested under the wrapper on purpose. `.card p` is (0,1,1) and
-       this was written as a bare single class (0,1,0), so the card's
-       `font-size: clamp(14px, 2.2vw, 20px)` / `line-height: 1.6` won and the
-       confirmation rendered at 20px across two rows instead of as a caption.
-       Same trap the subscribe and filter panels document. */
-    .calendar-archive-refresh .calendar-archive-refresh__status {
-        margin: 0;
-        /* The receipt for a one-click action, not prose: never wide enough to
-           push the rest of the controls row around, and it wraps to two lines
-           at most in the space the header can spare. */
-        max-width: 12rem;
-        font-size: 0.6875rem;
-        line-height: 1.35;
-        /* Secondary information. `--color-hovercolor` is the token that stays
-           AA on BOTH surfaces (10.79:1 light, 8.88:1 dark), which an opacity
-           wash on `--color-fontcolor` cannot guarantee. */
-        color: var(--color-hovercolor);
-    }
-
-    /* Empty live region: kept in the DOM (and the accessibility tree) so
-       `aria-live` is already observing it when the first result lands -- a
-       `display: none` region can be created too late to announce. Taken out of
-       flow so it costs no gap in the header row while it is empty. */
-    .calendar-archive-refresh .calendar-archive-refresh__status:empty {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-    }
-
-    .calendar-archive-refresh .calendar-archive-refresh__status--error {
-        /* Deliberately NOT `--color-cancelled`: Impact Orange measures 4.19:1
-           on the light card and 2.90:1 on the dark one, and this line is 11px,
-           so it needs the full 4.5:1. These are shaded/tinted one step each to
-           clear it (4.66:1 light, 4.66:1 dark) -- re-measure if the card
-           surface tokens change. */
-        color: #be4a00;
-    }
-
-    .dark .calendar-archive-refresh .calendar-archive-refresh__status--error {
-        color: #ee7a20;
-    }
-
-    .calendar-archive-refresh__spin {
-        animation: calendar-archive-spin 1s linear infinite;
-    }
-
-    @keyframes calendar-archive-spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .calendar-archive-refresh__spin {
-            animation: none;
-        }
     }
 
     /* --- Calendar add-event ---
