@@ -9,18 +9,11 @@
  * layers are worth keeping: the route tests catch wiring mistakes, these catch
  * rule mistakes.
  *
- * The module is pure (no KV, no fetch), so it is imported by relative path the
- * same way the other Worker suites import their modules.
+ * The module is pure (no bindings, no fetch, no SQL), so it is imported by
+ * relative path the same way the other Worker suites import their modules.
  */
 
-import {
-    type EventsCacheEntry,
-    isFresh,
-    KEEP_FOREVER_MS,
-    MAX_ARCHIVED_EVENTS,
-    mergeArchive,
-    parseCacheEntry,
-} from "../../../worker/src/archive";
+import { KEEP_FOREVER_MS, MAX_ARCHIVED_EVENTS, mergeArchive } from "../../../worker/src/archive";
 import { confirmedVanished, nextMissingSince } from "../../../worker/src/eventStoreSync";
 import type { CalendarEvent } from "../../../worker/src/events";
 
@@ -167,7 +160,7 @@ describe("mergeArchive", () => {
         it("drops an event with unparseable dates instead of keeping it forever", () => {
             // A NaN end can never age out of the retention test (nor be
             // reasoned about), so keeping it would let one malformed record
-            // live in the cache permanently.
+            // live in the store permanently.
             const malformed = event({ id: "bad-1", start: "not-a-date", end: null });
             const out = mergeArchive([malformed], [], NOW, RETENTION_MS);
 
@@ -237,7 +230,7 @@ describe("mergeArchive", () => {
     describe("opt-in age pruning (RETENTION_DAYS)", () => {
         it("drops a past event older than an explicit retention window", () => {
             // Setting a window is the escape hatch if history ever grows past
-            // what a single KV value can hold.
+            // what the store should hold.
             const out = mergeArchive([pastEvent("ancient-1", 365)], [], NOW, RETENTION_MS);
 
             expect(out).toEqual([]);
@@ -304,9 +297,8 @@ describe("mergeArchive", () => {
         const WIDE_RETENTION = 10_000 * 24 * 60 * 60 * 1000;
 
         it("stays within MAX_ARCHIVED_EVENTS", () => {
-            // KV values cap at 25 MiB and the whole archive is serialized on
-            // every write, so retention has to be bounded by count as well as
-            // by age.
+            // Every load reads the full event set and every merge diffs it, so
+            // retention has to be bounded by count as well as by age.
             const many = Array.from({ length: MAX_ARCHIVED_EVENTS + 50 }, (_, i) => pastEvent(`past-${i}`, i + 1));
             const out = mergeArchive(many, [], NOW, WIDE_RETENTION);
 
@@ -335,60 +327,6 @@ describe("mergeArchive", () => {
             expect(ids.has("past-0")).toBe(true);
             expect(ids.has(`past-${MAX_ARCHIVED_EVENTS + 9}`)).toBe(false);
         });
-    });
-});
-
-describe("parseCacheEntry", () => {
-    it("parses the current shape", () => {
-        const entry: EventsCacheEntry = { fetchedAt: 123, events: [event({ id: "a" })] };
-        expect(parseCacheEntry(entry)).toEqual(entry);
-    });
-
-    it("reads a legacy bare array as infinitely stale", () => {
-        // A pre-retention Worker wrote a bare array. Reporting fetchedAt 0
-        // means it is refetched and rewritten in the new shape, rather than
-        // being dropped (losing history) or served stale for the whole
-        // retention window.
-        const parsed = parseCacheEntry([event({ id: "a" })]);
-        expect(parsed?.fetchedAt).toBe(0);
-        expect(parsed?.events).toHaveLength(1);
-    });
-
-    it("returns null for values that are not an archive", () => {
-        for (const value of [null, undefined, 42, "nope", {}, { fetchedAt: 1 }, { events: "no" }]) {
-            expect(parseCacheEntry(value)).toBeNull();
-        }
-    });
-
-    it("tolerates a missing or non-finite fetchedAt", () => {
-        expect(parseCacheEntry({ events: [] })?.fetchedAt).toBe(0);
-        expect(parseCacheEntry({ fetchedAt: Number.NaN, events: [] })?.fetchedAt).toBe(0);
-        expect(parseCacheEntry({ fetchedAt: Number.POSITIVE_INFINITY, events: [] })?.fetchedAt).toBe(0);
-    });
-});
-
-describe("isFresh", () => {
-    const TTL_MS = 180_000;
-
-    it("is fresh inside the TTL", () => {
-        expect(isFresh({ fetchedAt: NOW.getTime() - 60_000, events: [] }, NOW, TTL_MS)).toBe(true);
-    });
-
-    it("is stale at and beyond the TTL", () => {
-        // The boundary is `>=`, matching "no longer fresh".
-        expect(isFresh({ fetchedAt: NOW.getTime() - TTL_MS, events: [] }, NOW, TTL_MS)).toBe(false);
-        expect(isFresh({ fetchedAt: NOW.getTime() - TTL_MS - 1, events: [] }, NOW, TTL_MS)).toBe(false);
-    });
-
-    it("treats a legacy entry (fetchedAt 0) as stale", () => {
-        // Guards the upgrade path: a 0 stamp must never read as "fresh".
-        expect(isFresh({ fetchedAt: 0, events: [] }, NOW, TTL_MS)).toBe(false);
-    });
-
-    it("treats a future timestamp as fresh", () => {
-        // Clock skew between the writer and the reader shouldn't cause a
-        // refetch storm.
-        expect(isFresh({ fetchedAt: NOW.getTime() + 1_000, events: [] }, NOW, TTL_MS)).toBe(true);
     });
 });
 

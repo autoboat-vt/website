@@ -1,16 +1,20 @@
 /**
- * Retention for Discord guild scheduled events.
+ * Pure merge and retention rules for the event store.
  *
  * Discord's `GET /guilds/{id}/scheduled-events` returns ONLY events whose
  * status is `SCHEDULED` or `ACTIVE`. Both `COMPLETED` and `CANCELED` are
  * terminal states, so the moment an event ends it drops out of that list --
- * and because the Worker's KV cache stores exactly what the list returned,
- * the event disappears from the website and the `.ics` feed with it. Nothing
- * on the website filters past events; there is simply nothing left to render.
+ * and a store that kept exactly what the list returned would make the event
+ * disappear from the website and the `.ics` feed with it. Nothing on the
+ * website filters past events; there is simply nothing left to render.
  *
  * This module is the archive that closes that gap: each time the Worker
- * refetches Discord it merges the fresh list over the previously stored one
- * and keeps the events that fell out, so past events stay on the calendar.
+ * refreshes Discord it merges the fresh list over the stored events and keeps
+ * the ones that fell out, so past events stay on the calendar. The merged
+ * result is persisted in the D1 event store (`eventStore.ts`, tables `events`,
+ * `store_state`, and `pending_vanished`). `eventStoreSync.ts` owns the refresh
+ * and cron reconcile paths; `eventSeed.ts` runs the one-time seed that imports
+ * the legacy KV cache.
  *
  * Retention is UNBOUNDED BY DEFAULT -- every event the Worker has ever seen is
  * kept, because over this endpoint "Discord stopped reporting it" is the only
@@ -20,14 +24,17 @@
  *
  * DELETION is the one case the list endpoint cannot express but the audit log
  * can: a guild audit entry of type 102 (`GUILD_SCHEDULED_EVENT_DELETE`) names
- * the deleted event's id, so an event the team deleted can be dropped from the
- * archive exactly instead of being kept as history. Those ids arrive as the
- * `deletedIds` argument -- this module stays pure, and the caller owns both the
- * audit-log fetch and the id extraction (see `audit.ts`).
+ * the deleted event's id, so an event the team deleted can be dropped exactly
+ * instead of being kept as history. Those ids arrive as the `deletedIds`
+ * argument -- this module stays pure, and the caller owns both the audit-log
+ * fetch and the id extraction (see `audit.ts`). A second deletion signal,
+ * `vanishedUnstartedIds`, drops an upcoming event whose absence the caller has
+ * confirmed across more than one read; the confirmation state lives outside
+ * this module (see `eventStoreSync.ts`).
  *
- * It is deliberately pure -- no bindings, no `fetch`, no KV -- so the merge
- * rules are unit-testable without Cloudflare's ambient types. `index.ts` owns
- * the KV read/write and the freshness decision.
+ * It is deliberately pure -- no bindings, no `fetch`, no SQL -- so the merge
+ * rules are unit-testable without Cloudflare's ambient types. Callers own
+ * persistence and the freshness decision.
  */
 
 import type { CalendarEvent } from "./events";
@@ -42,53 +49,13 @@ import type { CalendarEvent } from "./events";
 export const KEEP_FOREVER_MS = Number.POSITIVE_INFINITY;
 
 /**
- * A stored cache entry: the events plus when they were fetched.
- *
- * The timestamp is what makes retention possible at all. KV's own
- * `expirationTtl` can only expire the whole key, so freshness has to be
- * tracked in the value -- the key itself now outlives the cache TTL.
- */
-export interface EventsCacheEntry {
-    /** Epoch milliseconds of the Discord fetch that produced `events`. */
-    fetchedAt: number;
-    events: CalendarEvent[];
-    /**
-     * Discord message id per event id, for the archive channel.
-     *
-     * WHY THIS EXISTS. Idempotency used to depend entirely on reading the channel
-     * back. If that read returned nothing -- a missing READ_MESSAGE_HISTORY, a
-     * permissions quirk, a Discord hiccup -- every reconcile saw an empty channel
-     * and re-posted the whole archive, which is exactly the churn that filled the
-     * channel with duplicates. Recording the ids Discord returns on create makes
-     * the diff correct even when the read is not: a known message id means the
-     * event is already archived.
-     *
-     * The read is still authoritative when it works (it can see messages this
-     * Worker did not post, and it is how deletions are noticed), so this is a
-     * floor, never an override.
-     */
-    messageIds?: Record<string, string>;
-    /**
-     * The archive channel `messageIds` belongs to.
-     *
-     * WARNING: Load-bearing. The ids are Discord message ids, which are scoped to a
-     * channel. If the channel is replaced (recreated, re-pointed, moved), the
-     * recorded ids refer to messages that no longer count -- and trusting them
-     * would make the reconciler believe every event is already archived and post
-     * NOTHING to the new channel, leaving it permanently empty and looking
-     * broken. Ids are only used when this matches the configured channel.
-     */
-    messageIdsChannelId?: string;
-}
-
-/**
- * Safety ceiling on the number of events held in one entry.
+ * Safety ceiling on the number of events held in the store.
  *
  * This is NOT a retention policy -- retention is unbounded by default (see
  * `KEEP_FOREVER_MS`). It exists only so an unbounded history cannot grow past
- * what a single KV value can hold: KV values cap at 25 MiB and the whole
- * archive is serialized on every write, so a runaway history would eventually
- * make every write fail, which is the failure mode that blanks the calendar.
+ * what the store should hold: every load reads the full event set and every
+ * merge diffs it, so a runaway history would eventually slow every request,
+ * which is the failure mode that blanks the calendar.
  *
  * At a few hundred bytes per event this is roughly a 600 KB ceiling, which is
  * ~50 years of weekly meetings. Reaching it means something is wrong (e.g. a
@@ -154,7 +121,7 @@ function asArchived(event: CalendarEvent, nowMs: number): CalendarEvent {
  *
  * 1. **Fresh wins.** Any event still present in Discord's list is taken from
  *    `fresh` verbatim -- its name, description, status, and rolling start time
- *    may all have changed since it was cached.
+ *    may all have changed since it was stored.
  * 2. **An event the team deleted is dropped.** `deletedIds` comes from the
  *    guild audit log, which is the only place that distinguishes a deletion
  *    from an event that merely finished. This is checked BEFORE the retention
@@ -236,46 +203,4 @@ export function mergeArchive(
         .slice(0, Math.max(0, MAX_ARCHIVED_EVENTS - upcoming.length));
 
     return [...upcoming, ...past].sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
-}
-
-/**
- * Parse a stored KV value into an archive entry.
- *
- * Tolerates the pre-retention cache shape (a bare array) by reporting a
- * `fetchedAt` of 0, which reads as infinitely stale -- so an entry written by
- * an older Worker version is simply refetched and rewritten in the new shape
- * on first use, rather than being dropped and leaving the calendar empty.
- *
- * Returns null for anything unrecognisable, which the caller treats as a
- * miss.
- */
-export function parseCacheEntry(value: unknown): EventsCacheEntry | null {
-    if (Array.isArray(value)) {
-        return { fetchedAt: 0, events: value as CalendarEvent[] };
-    }
-    if (typeof value !== "object" || value === null) return null;
-    const entry = value as Record<string, unknown>;
-    if (!Array.isArray(entry.events)) return null;
-    const fetchedAt = typeof entry.fetchedAt === "number" && Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : 0;
-    const messageIds =
-        typeof entry.messageIds === "object" && entry.messageIds !== null
-            ? (entry.messageIds as Record<string, string>)
-            : undefined;
-    const messageIdsChannelId =
-        typeof entry.messageIdsChannelId === "string" && entry.messageIdsChannelId
-            ? entry.messageIdsChannelId
-            : undefined;
-    return { fetchedAt, events: entry.events as CalendarEvent[], messageIds, messageIdsChannelId };
-}
-
-/**
- * Whether a stored entry is still fresh enough to serve without refetching.
- *
- * Freshness is now a property of the value rather than KV's expiry, because
- * the key outlives the cache TTL by design (see `EventsCacheEntry`). A
- * `fetchedAt` of 0 from a legacy entry is always stale.
- */
-export function isFresh(entry: EventsCacheEntry, now: Date, ttlMs: number): boolean {
-    if (entry.fetchedAt <= 0) return false;
-    return now.getTime() - entry.fetchedAt < ttlMs;
 }
