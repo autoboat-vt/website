@@ -1,19 +1,19 @@
 ---
 
-description: "Use when working on the calendar page UI: the month grid, the mobile day-cell/agenda branch, the month-nav header, the Subscribe and Filter dropdowns, per-subteam event colors, the event detail modal, the embedded event location map, or the client-side Discord events client and RRULE expansion. Covers the page component pattern, buildMonthGrid, the 700px markup branch, the dropdown panel anchors, the shared subteam--<slug> color class, expandRecurrences, describeRecurrence, and route wiring. The Worker, KV cache, audience gating, .ics serialization and officer event management live in discord-events.instructions.md."
+description: "Use when working on the calendar page UI: the month grid, the mobile day-cell/agenda branch, the month-nav header, the Subscribe and Filter dropdowns, per-subteam event colors, the event detail modal, the embedded event location map, or the client-side Discord events client and RRULE expansion. Covers the page component pattern, buildMonthGrid, the 700px markup branch, the dropdown panel anchors, the shared subteam--<slug> color class, expandRecurrences, describeRecurrence, and route wiring. The Worker, D1 event store, audience gating, .ics serialization and officer event management live in discord-events.instructions.md."
 applyTo: "src/pages/Calendar.tsx, src/pages/Officers.tsx, src/components/CalendarSubscribe.tsx, src/components/CalendarFilter.tsx, src/components/EventModal.tsx, src/components/EventMap.tsx, src/components/calendarDropdown.ts, src/lib/discord.ts, src/lib/eventChannels.ts, src/app.css, src/test/pages/Calendar.test.tsx, src/test/pages/Officers.test.tsx, src/test/components/CalendarSubscribe.test.tsx, src/test/components/CalendarFilter.test.tsx, src/test/components/EventModal.test.tsx, src/test/components/EventMap.test.tsx, src/test/lib/discord.test.ts, src/test/lib/eventChannels.test.ts, src/test/lib/feedUrls.test.ts"
 ---
 
 # Calendar page (website)
 
 `/calendar` renders Discord guild scheduled events as a month-grid calendar.
-Everything that touches Discord -- the bot token, the KV cache, audience
+Everything that touches Discord -- the bot token, the D1 event store, audience
 filtering, the `.ics` serializer -- lives in the Worker. This file covers the
 website half: what the page renders, how the client expands recurrences, and the
 CSS/DOM traps that have actually bitten.
 
 WARNING: This is a split of the old single `discord-events.instructions.md`. If you
-are changing how events are FETCHED, CLASSIFIED, ARCHIVED, or SERIALIZED, read
+are changing how events are FETCHED, CLASSIFIED, STORED, or SERIALIZED, read
 `discord-events.instructions.md` instead. The two files describe one feature from
 either side of the Worker boundary, so a change that crosses it needs both.
 
@@ -53,10 +53,12 @@ The agenda list's day filter reuses the same half-open interval deliberately, so
 the grid and the agenda can never disagree about which day an event belongs to.
 
 WARNING: `EVENTS_POLL_INTERVAL_MS` (180_000) is a READ-side knob only. It is matched
-to the Worker's `CACHE_TTL_SECONDS`; a warm KV cache makes a poll cost zero
-writes, so shortening the poll cannot affect the KV write budget. Do NOT lower
-the Worker's TTL to "refresh faster" -- that is a hard write budget on the free
-tier (see "Write budget" in `discord-events.instructions.md`).
+to the Worker's `CACHE_TTL_SECONDS`; a fresh D1 store serves a poll with zero
+Discord calls and zero D1 writes, so shortening the poll cannot affect the
+Worker's fetch/write load. Do NOT lower the Worker's TTL to "refresh faster" --
+a shorter TTL turns every read into a miss and hammers Discord's rate-limited
+scheduled-events endpoint (see "Write budget and D1 limits" in
+`discord-events.instructions.md`).
 
 Background refresh uses the same visibility-aware pattern as `LiveMap.tsx`: skip
 while `document.hidden`, repoll immediately on visibility, abort the in-flight
@@ -212,7 +214,7 @@ marker, no second list to maintain. The Worker already ships `channelId` on ever
 event, so this needed no new API surface.
 
 WARNING: The Worker-side half of this feature -- `parseChannelFilter`,
-`filterByChannels`, the `?channels=` query, and why filtering costs no extra KV
+`filterByChannels`, the `?channels=` query, and why filtering costs no extra D1
 writes -- is in `discord-events.instructions.md`. This section covers only the
 picker and the client-side predicate.
 
@@ -243,10 +245,10 @@ recurrence expansion just to build a checkbox list. The filter answers "which
 subteam", not "how many". Do not add the badges back.
 
 WARNING: **`eventChannelGroups()` takes `CalendarEvent[]`, not occurrences.** Group
-membership comes from the FULL loaded set (all of history -- the Worker archives
-past events), so a group does not vanish from the picker while you are looking at
-a month where that subteam has nothing on. This is also what keeps it independent
-of the month grid.
+membership comes from the FULL loaded set (all of history -- the Worker's D1 event
+store keeps past events), so a group does not vanish from the picker while you are
+looking at a month where that subteam has nothing on. This is also what keeps it
+independent of the month grid.
 
 WARNING: **The selection is `null | ReadonlySet<string>`, and `null` means "all
 subteams".** An empty set means "no subteams" and is a DIFFERENT state. Do not
@@ -279,7 +281,8 @@ rendered either.
 WARNING: **Label aliases are a hand-maintained map** in `eventChannels.ts` (the team
 chose this over fetching channel names -- no Worker change). A new or renamed
 channel shows as "Other" until it is added. Do not "fix" this by fetching
-`/channels` on the event path: that costs a second KV write per miss.
+`/channels` on the event path: it would add an extra Discord call (and rate-limit
+exposure) to every stale refresh.
 
 ## Subteam colors
 
