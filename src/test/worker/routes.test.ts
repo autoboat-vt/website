@@ -1251,6 +1251,14 @@ describe("protocol handling", () => {
         expect(res.status).toBe(404);
     });
 
+    it("404s the removed archive routes", async () => {
+        // The archive channel was replaced by the D1 event store; the HTTP
+        // health/seed/reconcile routes are gone with it, leaving no replacement.
+        expect((await get("/archive/health")).res.status).toBe(404);
+        expect((await get("/manage/archive/seed", { method: "POST" })).res.status).toBe(404);
+        expect((await get("/manage/archive/reconcile", { method: "POST" })).res.status).toBe(404);
+    });
+
     it("204s a preflight with CORS headers", async () => {
         const { res } = await get("/events", { method: "OPTIONS", origin: PROD_ORIGIN });
         expect(res.status).toBe(204);

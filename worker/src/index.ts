@@ -4,23 +4,17 @@
  * Route table, request dispatcher, and cron entry point. Route handlers live in
  * `worker/src/routes/*`:
  *   - `routes/shared.ts`: `Env`, CORS, response helpers, Discord REST utilities
+ *   - `eventStoreSync.ts`: D1 event-store refresh and the every-15-minute reconcile cron
  *   - `routes/events.ts`: `/events`, `/calendar.ics`, `/officers/*`, `/audiences`
- *   - `routes/archive.ts`: `/archive/health`, `/manage/archive/*`, archive cron
  *   - `routes/manage.ts`: `/manage/auth/*`, `/manage/session`, `/manage/events*`
  *   - `routes/gallery.ts`: `/gallery`, `/gallery/:photoId`, `/gallery/image/:fileId`, `/manage/gallery*`
  *   - `routes/metrics.ts`: `/telemetry/metrics`
  */
 
 import type { Audience } from "./audience";
+import { reconcileEventStore } from "./eventStoreSync";
 import { syncGallery } from "./gallerySync";
 import { missingDriveConfig } from "./googleAuth";
-import {
-    clearArchiveProbeCache,
-    handleArchiveHealth,
-    handleArchiveReconcile,
-    handleArchiveSeed,
-    reconcileEventsArchive,
-} from "./routes/archive";
 import {
     filterByChannels,
     handleGetAudiences,
@@ -58,14 +52,7 @@ import {
 } from "./routes/shared";
 
 export type { Env };
-export {
-    clearArchiveProbeCache,
-    clearMetricsCache,
-    filterByChannels,
-    missingOAuthConfig,
-    parseChannelFilter,
-    resolveAllowedOrigin,
-};
+export { clearMetricsCache, filterByChannels, missingOAuthConfig, parseChannelFilter, resolveAllowedOrigin };
 
 type RouteEntry =
     | { kind: "json" | "ics"; audience: Audience }
@@ -81,9 +68,6 @@ type RouteEntry =
     | { kind: "gallery-hidden-list"; methods: string[] }
     | { kind: "gallery-hide"; methods: string[] }
     | { kind: "gallery-order"; methods: string[] }
-    | { kind: "archive-health" }
-    | { kind: "archive-seed"; methods: string[] }
-    | { kind: "archive-reconcile"; methods: string[] }
     | { kind: "telemetry-metrics" };
 
 export const ROUTES: Record<string, RouteEntry> = {
@@ -97,9 +81,6 @@ export const ROUTES: Record<string, RouteEntry> = {
     "/manage/session": { kind: "session", methods: ["GET"] },
     "/manage/events": { kind: "create-event", methods: ["POST"] },
     "/gallery": { kind: "gallery-manifest" },
-    "/archive/health": { kind: "archive-health" },
-    "/manage/archive/seed": { kind: "archive-seed", methods: ["POST"] },
-    "/manage/archive/reconcile": { kind: "archive-reconcile", methods: ["POST"] },
     "/telemetry/metrics": { kind: "telemetry-metrics" },
     "/manage/gallery": { kind: "gallery-upload", methods: ["POST"] },
     "/manage/gallery/sync": { kind: "gallery-sync", methods: ["POST"] },
@@ -182,7 +163,6 @@ export default {
             route.kind !== "gallery-manifest" &&
             route.kind !== "gallery-photo" &&
             route.kind !== "gallery-image" &&
-            route.kind !== "archive-health" &&
             route.kind !== "telemetry-metrics";
 
         if (isManagement) {
@@ -214,10 +194,6 @@ export default {
                         : handleGalleryOrderList(env, request);
                 case "gallery-hide":
                     return handleGalleryHide(env, request, fileId ?? "", now);
-                case "archive-seed":
-                    return handleArchiveSeed(env, request);
-                case "archive-reconcile":
-                    return handleArchiveReconcile(env, request);
                 default:
                     return handleCreateEvent(env, ctx, request);
             }
@@ -235,8 +211,6 @@ export default {
                 return handleGetIcs(env, ctx, route.audience, parseChannelFilter(url.searchParams));
             case "audiences":
                 return handleGetAudiences(env);
-            case "archive-health":
-                return handleArchiveHealth(env, url, now);
             case "gallery-manifest":
                 return handleGetGalleryManifest(env, ctx, now);
             case "gallery-photo":
@@ -253,7 +227,7 @@ export default {
     /**
      * Cron entry point. Two independent jobs share the trigger:
      *   1. Gallery sync (every 5 min)
-     *   2. Event archive reconcile (every 15 min)
+     *   2. Event store reconcile against Discord (every 15 min)
      */
     async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
         const cron = controller?.cron;
@@ -283,25 +257,20 @@ export default {
 
         if (cron !== "*/5 * * * *") {
             ctx.waitUntil(
-                reconcileEventsArchive(env)
+                reconcileEventStore(env, new Date())
                     .then((outcome) => {
-                        if (outcome.skipped) {
-                            console.log(`event archive: skipped (${outcome.skipped})`);
+                        if (outcome.skipped !== null) {
+                            console.log(`event store: skipped (${outcome.skipped})`);
                             return;
                         }
                         console.log(
-                            `event archive: ${outcome.result?.posted ?? 0} posted, ` +
-                                `${outcome.result?.edited ?? 0} edited, ` +
-                                `${outcome.result?.deleted ?? 0} deleted, ` +
-                                `${outcome.result?.unchanged ?? 0} unchanged` +
-                                (outcome.result?.tooLarge.length
-                                    ? `, ${outcome.result.tooLarge.length} too large`
-                                    : "") +
-                                (outcome.result?.warnings.length ? `, ${outcome.result.warnings.length} warnings` : ""),
+                            `event store: reconcile ok, ${outcome.result.upserted} upserted, ` +
+                                `${outcome.result.deleted} deleted, ${outcome.result.unchanged} unchanged, ` +
+                                `${outcome.result.pendingVanished} pending vanished`,
                         );
                     })
                     .catch((err: unknown) => {
-                        console.error(`event archive failed: ${err instanceof Error ? err.message : "unknown error"}`);
+                        console.error(`event store failed: ${err instanceof Error ? err.message : "unknown error"}`);
                     }),
             );
         }

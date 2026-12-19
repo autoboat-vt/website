@@ -26,8 +26,8 @@ export interface Env {
      *
      * WARNING: Do NOT "clean this up" by building a per-request copy with
      * `{ ...env }`. Cloudflare bindings expose their methods on the prototype,
-     * so a spread copy drops `EVENTS_KV.get`/`.put` and the cache silently
-     * stops working.
+     * so a spread copy drops `EVENTS_KV.get`/`.put` and `EVENTS_DB.prepare`
+     * and the gallery and event store silently stop working.
      */
     origin?: string;
     CACHE_TTL_SECONDS: string;
@@ -61,22 +61,6 @@ export interface Env {
      * from a subteam one.
      */
     OFFICERS_CHANNEL_ID?: string;
-    /**
-     * Officer-only TEXT channel that holds the durable event archive.
-     *
-     * When set, the channel is the AUTHORITY for the event history and KV becomes
-     * a cache in front of it (see archiveChannel.ts and archiveSync.ts). Unset or
-     * blank means the feature is off and KV is the sole store, exactly as before.
-     *
-     * NOT a secret -- a channel id is not a capability, and the channel's own
-     * permission overwrites are what keep it officer-only.
-     *
-     * WARNING: This channel holds BOTH public and officer events, which is safe only
-     * because the channel itself is officer-only. Do not point this at a channel
-     * `@everyone` can read: officer events are archived here alongside the public
-     * ones.
-     */
-    ARCHIVE_CHANNEL_ID?: string;
     /**
      * D1 database holding the authoritative event store (`events`,
      * `store_state`, `pending_vanished`). Schema lives in worker/migrations.
@@ -180,50 +164,24 @@ export interface Env {
 }
 
 /**
- * KV keys.
+ * KV layout.
  *
- * WARNING: `EVENTS_KV_KEY` holds the **full** normalized set, and each route filters
- * in memory. Storing only the public subset would be smaller, but it would
- * also mean the officer routes could never be served from cache and would hit
- * Discord on every request -- a rate-limit risk (Discord throttles the
- * scheduled-events endpoint aggressively). The full set is a few KB.
+ * WARNING: `EVENTS_KV` is bound for GALLERY keys only (`gallery:manifest:v1`,
+ * `gallery:hidden:v1`, `gallery:order:v1`; see `gallerySync.ts`). The event
+ * history lives in the D1 event store (`EVENTS_DB`), and the legacy `events:v2`
+ * key is read only by the one-time seed in `eventSeed.ts` -- do not add event
+ * keys here or read/write one from a route.
  *
- * WARNING: `EVENTS_KV_KEY` is the ONLY key written. One write per cache miss is
- * what keeps the Worker inside the free tier's 1,000 writes/day; see the write
- * budget note in the index header. Do not add another key here -- a second
- * per-miss write doubles the daily write rate for no benefit.
- *
- * The value is an `EventsCacheEntry` (`{ fetchedAt, events }`), NOT a bare
- * array: the key's `expirationTtl` is the RETENTION window (days) rather than
- * the cache TTL (180 s), so freshness has to be carried in the value. The
- * miss rate -- and therefore the write rate -- is unchanged, because a miss
- * is decided by `fetchedAt`, not by the key expiring. See archive.ts and the
- * retention note above `loadEvents`.
+ * The free tier's 1,000 KV writes/day budget is now spent on the gallery
+ * (one manifest write per sync plus the officer hide/order writes). Keep it
+ * that way: a per-miss key would put the write rate back on the read path.
  */
-export const EVENTS_KV_KEY = "events:v2";
-
-/**
- * KV key holding the archive channel's reconcile status.
- *
- * Written once per reconcile, alongside nothing else. It carries the last
- * reconcile timestamp, any error, and the audit-log pagination watermark, so the
- * health route can report the archive's state without touching Discord.
- *
- * WARNING: This is a SECOND key, and the write budget note above says not to add
- * one. That note is about the READ path: a per-miss second write would double
- * 480 writes/day. This key is written only by the cron (every 15 minutes) and by
- * operator actions, so it adds ~96 writes/day to a budget of 1,000 and is not on
- * the miss path at all.
- */
-export const ARCHIVE_STATUS_KV_KEY = "archive:status:v1";
 
 export const WORKER_USER_AGENT = "autoboat-website-worker/1.0";
 export const DISCORD_API_BASE = "https://discord.com/api/v10";
 export const DISCORD_UPSTREAM_TIMEOUT_MS = 5_000;
 
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
-/** KV's maximum `expirationTtl`, in seconds (Cloudflare caps this at 1 year). */
-export const KV_MAX_TTL_SECONDS = 31_536_000;
 
 /** Audit-log pagination limits. 100 is Discord's maximum page size. */
 export const AUDIT_PAGE_SIZE = 100;
@@ -500,21 +458,6 @@ export function parseRetentionMs(env: Env): number {
     if (!raw) return KEEP_FOREVER_MS;
     const n = Number.parseFloat(raw);
     return Number.isFinite(n) && n > 0 ? n * MS_PER_DAY : KEEP_FOREVER_MS;
-}
-
-/**
- * Compute KV put options for `EVENTS_KV_KEY`.
- *
- * WARNING: The key must NOT expire while the archive is unbounded, or the whole
- * history disappears silently when the TTL lapses. So `expirationTtl` is
- * omitted at `KEEP_FOREVER_MS` and only set when `RETENTION_DAYS` is active.
- */
-export function kvPutOptions(retentionMs: number, ttlSeconds: number): { expirationTtl: number } | undefined {
-    return Number.isFinite(retentionMs)
-        ? {
-              expirationTtl: Math.min(KV_MAX_TTL_SECONDS, Math.max(ttlSeconds * 2, Math.ceil(retentionMs / 1000))),
-          }
-        : undefined;
 }
 
 /**
