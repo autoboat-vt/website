@@ -853,9 +853,9 @@ marker, so a mid-way failure leaves `fetched_at` unchanged and the next read
 retries idempotent upserts/deletes.
 
 Apply migrations with `cd worker && npx wrangler d1 migrations apply
-autoboat-events --local` (dev) or `--remote` (production) after pasting the
-database id from `wrangler d1 create autoboat-events` into `worker/wrangler.jsonc`
-(replacing `REPLACE_ME_D1_DATABASE_ID`, which intentionally fails deploy). Future
+autoboat-events --local` (dev) or `--remote` (production). `worker/wrangler.jsonc`
+already binds the real `database_id` of the created `autoboat-events` database
+(an unreplaced placeholder id fails deploy, which is deliberate). Future
 schema changes are new files created with `wrangler d1 migrations create
 autoboat-events <name>`.
 
@@ -1009,10 +1009,9 @@ a past event, which is what it would look like anyway.
   database id -> apply migrations (`--local` dev, `--remote` production) ->
   deploy the Worker -> run `events:seed` (optionally `--dry-run` first) ->
   verify with `events:status`, `/events`, `/officers/events`, `/calendar.ics`,
-  and cron logs -> later optional cleanup of the `events:v2` KV key
-  (`wrangler kv key delete events:v2 --binding GALLERY_KV --remote`) and the old
-  archive Discord channel. Until the seed completes, routes serve merged live
-  data without persisting.
+  and cron logs. Until the seed completes, routes serve merged live data without
+  persisting. The legacy `events:v2` KV key was deleted from production on
+  2026-12-19; the old archive Discord channel is no longer read by any code.
 - `EVENTS_DB` unbound or migrations not applied: reads return 502, cron/status
   log the error, seed refuses; `worker/README.md` troubleshooting covers it.
 
@@ -1078,11 +1077,11 @@ public config as `vars`:
 Bindings (declared in `worker/wrangler.jsonc`):
 
 - `EVENTS_DB` -- the D1 event store binding (`database_name: autoboat-events`,
-  `database_id: REPLACE_ME_D1_DATABASE_ID` placeholder that intentionally fails
-  deploy until replaced, `migrations_dir: migrations`, `remote: true`). Holds
-  `events`, `store_state`, `pending_vanished` (see "The event store (D1)"). The
-  binding name MUST be `EVENTS_DB` (the Worker reads `env.EVENTS_DB`);
-  `eventStoreConfig.test.ts` and `galleryConfig.test.ts` fail if it drifts.
+  `database_id` of the created production database, `migrations_dir: migrations`,
+  `remote: true`). Holds `events`, `store_state`, `pending_vanished` (see "The
+  event store (D1)"). The binding name MUST be `EVENTS_DB` (the Worker reads
+  `env.EVENTS_DB`); `eventStoreConfig.test.ts` and `galleryConfig.test.ts` fail
+  if it drifts.
 - `GALLERY_KV` -- KV namespace bound for GALLERY keys only (`gallery:manifest:v1`,
   `gallery:hidden:v1`, `gallery:order:v1`). Event routes no longer read or write
   KV; the legacy `events:v2` key is read only by the one-time seed.
@@ -1149,9 +1148,10 @@ NOTE: redeploying does NOT disturb the secrets -- Cloudflare secrets survive
   message), exit codes and output shape (no secrets or event names), proxy
   disposal, and the `worker/package.json` script entries.
 - `src/test/worker/eventStoreConfig.test.ts` -- `wrangler.jsonc` `d1_databases`
-  binding `EVENTS_DB` (database name, placeholder id, `migrations_dir`,
-  `remote: true`), the presence of `.sql` files under `worker/migrations/`,
-  absence of `ARCHIVE_CHANNEL_ID`, and `GALLERY_KV` still bound.
+  binding `EVENTS_DB` (database name, a real UUID `database_id` rather than a
+  `REPLACE_ME` placeholder, `migrations_dir`, `remote: true`), the presence of
+  `.sql` files under `worker/migrations/`, absence of `ARCHIVE_CHANNEL_ID`, and
+  `GALLERY_KV` still bound.
 - `src/test/worker/eventStoreSafety.test.ts` -- the three safety rules ported to
   D1: unseeded persist-free and reconcile skipped, failed/partial Discord read
   never writes events, audience-invalid never writes, seed refuses and never

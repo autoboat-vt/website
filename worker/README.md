@@ -775,12 +775,12 @@ Bindings in `worker/wrangler.jsonc` (not `vars`):
 - `EVENTS_DB` (D1) - the authoritative event store. `database_name` is
   `autoboat-events`; `migrations_dir` is `migrations` (the SQL files under
   `worker/migrations/`, starting with `0000_create_event_store.sql`);
-  `database_id` is the placeholder `REPLACE_ME_D1_DATABASE_ID` until you run
-  `npx wrangler d1 create autoboat-events` and paste the printed id.
-  `preview_database_id` is omitted until a separate preview database exists.
-  `remote: true` lets the operator script (`events:seed` / `events:status`)
-  reach the production database through wrangler's platform proxy. The binding
-  name MUST stay `EVENTS_DB` (`src/test/worker/eventStoreConfig.test.ts` and
+  `database_id` is the id of the created production database (shown in
+  `worker/wrangler.jsonc`). `preview_database_id` is omitted until a separate
+  preview database exists. `remote: true` lets the operator script (`events:seed`
+  / `events:status`) reach the production database through wrangler's platform
+  proxy. The binding name MUST stay `EVENTS_DB`
+  (`src/test/worker/eventStoreConfig.test.ts` and
   `src/test/worker/galleryConfig.test.ts` fail if it drifts).
 - `GALLERY_KV` (KV) - bound for **gallery keys only** (`gallery:manifest:v1`,
   `gallery:hidden:v1`, `gallery:order:v1`). The legacy `events:v2` value is
@@ -1211,22 +1211,23 @@ an already-invited bot" -- no channel message permissions are needed),
 `DISCORD_BOT_TOKEN` is in the environment or `worker/.dev.vars`, and
 `npx wrangler login` has been run.
 
-1. **Create the D1 database.**
+1. **Confirm the D1 database exists.** It was created once with
+   `npx wrangler login && npx wrangler d1 create autoboat-events`, and its
+   printed `database_id` is already committed in `worker/wrangler.jsonc`. If you
+   ever need a fresh database:
 
-    ```bash
-    npx wrangler login
-    npx wrangler d1 create autoboat-events
-    ```
+   ```bash
+   npx wrangler login
+   npx wrangler d1 create autoboat-events
+   ```
 
-    Copy the `database_id` it prints.
+   and paste the printed id into `worker/wrangler.jsonc` under `d1_databases`.
 
-2. **Paste the id into `worker/wrangler.jsonc`.** Under `d1_databases`, replace
-   the placeholder `REPLACE_ME_D1_DATABASE_ID` in `database_id` with the printed
-   id. The binding name MUST stay `EVENTS_DB`, `database_name` MUST stay
-   `autoboat-events`, and `migrations_dir` MUST stay `migrations`.
-   WARNING: An unreplaced placeholder fails `wrangler deploy` (Cloudflare
-   rejects it as an invalid database id) rather than silently binding a real
-   database -- that is deliberate.
+2. **Check the binding in `worker/wrangler.jsonc`.** The binding name MUST stay
+   `EVENTS_DB`, `database_name` MUST stay `autoboat-events`, and `migrations_dir`
+   MUST stay `migrations`. WARNING: An invalid or placeholder `database_id` fails
+   `wrangler deploy` (Cloudflare rejects it) rather than silently binding a
+   real database -- that is deliberate.
 
 3. **Apply the migrations locally (dev only).**
 
@@ -1290,16 +1291,13 @@ an already-invited bot" -- no channel message permissions are needed),
     routes return 404. The `.ics` and JSON routes carry `X-Cache: HIT` once
     `fetched_at` is fresh.
 
-8. **Optional cleanup after a soak period.** Keep the legacy KV key and the old
-   Discord channel until the store has been verified and a rollback window has
-   passed (see "Operations" above). Then:
-
-    ```bash
-    npx wrangler kv key delete events:v2 --binding GALLERY_KV --remote
-    ```
-
-    and retire the old archive text channel (a manual Discord step; no code
-    reads it).
+8. **Cleanup (already done in production).** The legacy KV event keys
+   (`events:v2`, `archive:seeded:v1`, `archive:status:v1`) were deleted from the
+   production namespace on 2026-12-19. If a future environment still has
+   `events:v2`, delete it with `npx wrangler kv key delete events:v2 --binding
+   GALLERY_KV --remote --preview false` (the KV binding declares both `id` and
+   `preview_id`, so `--preview false` targets production) and retire the old
+   archive text channel in Discord (no code reads it).
 
 ### Operations
 
@@ -1327,11 +1325,14 @@ an already-invited bot" -- no channel message permissions are needed),
   remote bindings, so it needs `wrangler login` once and a real `database_id`.
   It must run under Node (`node --import tsx`); wrangler's remote bindings proxy
   refuses Bun.
-- Rollback: redeploy the previous Worker commit (the old KV `events:v2` value
-  and the archive channel stay intact until cleanup). Events created after
-  cutover exist only in D1, so export before rolling back:
-  `npx wrangler d1 export autoboat-events --remote --output d1-events-backup.sql`.
-  Do not delete `events:v2` or the old archive channel until the soak passes.
+- Rollback: export D1 first (events created after cutover exist only in D1;
+  write the plaintext export OUTSIDE the repo, e.g.
+  `npx wrangler d1 export autoboat-events --remote --output /tmp/d1-events-backup.sql`),
+  then `npx wrangler rollback <previous-version-id>` (list versions with
+  `npx wrangler deployments list`). Do NOT delete the `autoboat-events` database
+  during a rollback. NOTE: the legacy KV `events:v2` key and the archive channel
+  were cleaned up on 2026-12-19, so a rollback to a pre-D1 Worker serves live
+  Discord events only (no past history) until the D1 Worker is redeployed.
 
 ### How deletions are detected (two independent signals)
 
@@ -1418,7 +1419,7 @@ explicitly configured; D1 neither extends nor shortens that window.
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EVENTS_DB is not bound` (in a log, `events:seed`, or `events:status`) | `d1_databases` is missing the `EVENTS_DB` binding, the binding name was renamed, or `wrangler.jsonc` was not deployed. Restore `binding: "EVENTS_DB"` and redeploy. |
 | Event routes return 502 and logs show a D1 / `no such table` error   | Migrations were never applied to that database. Run `npx wrangler d1 migrations apply autoboat-events --local` (dev) or `--remote` (production), then retry.     |
-| `events:seed` fails with `REPLACE_ME_D1_DATABASE_ID` or an invalid id | The placeholder was not replaced. Paste the `database_id` printed by `npx wrangler d1 create autoboat-events` into `wrangler.jsonc`.                           |
+| `events:seed` fails with an invalid D1 database id                  | `database_id` in `wrangler.jsonc` is missing or wrong. Paste the `database_id` printed by `npx wrangler d1 create autoboat-events` into `wrangler.jsonc`.         |
 | `events:status` shows `seeded: false` / warning `Event store is not seeded` | The seed never ran or did not verify. Run `cd worker && bun run events:seed` (preview with `-- --dry-run` first).                                              |
 | `events:seed` refuses: `audience-unconfigured`                       | `OFFICERS_CHANNEL_ID` is unset or blank, so events cannot be classified. Set it in `wrangler.jsonc` and verify with `/audiences` before seeding.               |
 | `events:seed` refuses: `discord-unavailable`                         | The Discord scheduled-events fetch failed (token, network, or guild id). No D1 writes happened; fix Discord access and rerun.                                    |
