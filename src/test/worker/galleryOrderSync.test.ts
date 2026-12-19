@@ -73,7 +73,7 @@ function makeBucket(keys: string[] = []) {
 
 function makeEnv(kv = makeKv(), bucket = makeBucket()) {
     return {
-        EVENTS_KV: kv,
+        GALLERY_KV: kv,
         GALLERY_BUCKET: bucket,
         DRIVE_GALLERY_FOLDER_ID: "folder-id",
         GOOGLE_SERVICE_ACCOUNT_EMAIL: "svc@example.com",

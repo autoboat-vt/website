@@ -136,7 +136,7 @@ export interface GalleryBucket {
 }
 
 export interface GalleryEnv {
-    EVENTS_KV: GalleryKv;
+    GALLERY_KV: GalleryKv;
     GALLERY_BUCKET: GalleryBucket;
     DRIVE_GALLERY_FOLDER_ID?: string;
     GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
@@ -147,7 +147,7 @@ export interface GalleryEnv {
 /** Read the stored manifest. A KV failure reads as "no manifest". */
 export async function loadManifest(env: GalleryEnv): Promise<GalleryManifest | null> {
     try {
-        return parseManifest(await env.EVENTS_KV.get(GALLERY_KV_KEY, { type: "json" }));
+        return parseManifest(await env.GALLERY_KV.get(GALLERY_KV_KEY, { type: "json" }));
     } catch {
         // A KV read failure must not take the gallery down; the caller treats a
         // null manifest as empty and the next sync rebuilds it.
@@ -157,7 +157,7 @@ export async function loadManifest(env: GalleryEnv): Promise<GalleryManifest | n
 
 /** Persist the manifest. Throws so the caller can report it. */
 export async function saveManifest(env: GalleryEnv, manifest: GalleryManifest): Promise<void> {
-    await env.EVENTS_KV.put(GALLERY_KV_KEY, JSON.stringify(manifest));
+    await env.GALLERY_KV.put(GALLERY_KV_KEY, JSON.stringify(manifest));
 }
 
 /** Whether the manifest is old enough to justify a refresh. */
@@ -176,7 +176,7 @@ export function manifestIsStale(manifest: GalleryManifest | null, now: Date): bo
  */
 export async function loadHiddenIds(env: GalleryEnv): Promise<Set<string>> {
     try {
-        return parseHiddenList(await env.EVENTS_KV.get(GALLERY_HIDDEN_KV_KEY, { type: "json" }));
+        return parseHiddenList(await env.GALLERY_KV.get(GALLERY_HIDDEN_KV_KEY, { type: "json" }));
     } catch {
         return new Set<string>();
     }
@@ -184,7 +184,7 @@ export async function loadHiddenIds(env: GalleryEnv): Promise<Set<string>> {
 
 /** Persist the hidden set. One write, on an officer-initiated path only. */
 export async function saveHiddenIds(env: GalleryEnv, ids: ReadonlySet<string>, now: Date): Promise<void> {
-    await env.EVENTS_KV.put(GALLERY_HIDDEN_KV_KEY, JSON.stringify(serializeHiddenList(ids, now)));
+    await env.GALLERY_KV.put(GALLERY_HIDDEN_KV_KEY, JSON.stringify(serializeHiddenList(ids, now)));
 }
 
 /**
@@ -195,7 +195,7 @@ export async function saveHiddenIds(env: GalleryEnv, ids: ReadonlySet<string>, n
  */
 export async function loadOrder(env: GalleryEnv): Promise<string[]> {
     try {
-        return parseOrder(await env.EVENTS_KV.get(GALLERY_ORDER_KV_KEY, { type: "json" }));
+        return parseOrder(await env.GALLERY_KV.get(GALLERY_ORDER_KV_KEY, { type: "json" }));
     } catch {
         return [];
     }
@@ -203,7 +203,7 @@ export async function loadOrder(env: GalleryEnv): Promise<string[]> {
 
 /** Persist the display order. One write, on an officer-initiated path only. */
 export async function saveOrder(env: GalleryEnv, keys: readonly string[], now: Date): Promise<void> {
-    await env.EVENTS_KV.put(GALLERY_ORDER_KV_KEY, JSON.stringify(serializeOrder(keys, now)));
+    await env.GALLERY_KV.put(GALLERY_ORDER_KV_KEY, JSON.stringify(serializeOrder(keys, now)));
 }
 
 /**

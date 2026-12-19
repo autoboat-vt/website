@@ -24,7 +24,7 @@ Cloudflare D1 (EVENTS_DB, database "autoboat-events")
 
 cron */15 -> reconcileEventStore(env): live + paged audit from persisted watermark,
              two-read vanished rule, diff write + state
-cron */5  -> gallery sync (Google Drive -> R2, KV manifest; EVENTS_KV is gallery-only)
+cron */5  -> gallery sync (Google Drive -> R2, KV manifest; GALLERY_KV is gallery-only)
 
 (separately: GET /audiences -> GET .../channels, live and uncached)
 ```
@@ -89,7 +89,7 @@ instead of once per viewer per poll.
 
 Behavior worth knowing:
 
-- **Cached 15 s** per Worker isolate in memory (not in `EVENTS_KV`, so dashboard
+- **Cached 15 s** per Worker isolate in memory (not in `GALLERY_KV`, so dashboard
   polling consumes zero KV writes against the free-tier limit), plus
   `Cache-Control: public, max-age=15`. A failed upstream fetch is **not** cached,
   so one bad moment does not blank the panel for the whole window.
@@ -548,15 +548,15 @@ link it from any public page.
     ```bash
     bun install     # or npm install
     npx wrangler login
-    npx wrangler kv namespace create EVENTS_KV
-    npx wrangler kv namespace create EVENTS_KV --preview
+    npx wrangler kv namespace create GALLERY_KV
+    npx wrangler kv namespace create GALLERY_KV --preview
 
     ```
 
     Copy the two `id` values from the output into `wrangler.jsonc`, replacing
     the `REPLACE_ME_KV_ID` / `REPLACE_ME_KV_PREVIEW_ID` placeholders.
 
-    NOTE: `EVENTS_KV` is bound for **gallery keys only** (`gallery:manifest:v1`,
+    NOTE: `GALLERY_KV` is bound for **gallery keys only** (`gallery:manifest:v1`,
     `gallery:hidden:v1`, `gallery:order:v1`). The event store lives in D1 -- see
     "Event store (D1) setup" below for the `EVENTS_DB` database.
 
@@ -782,7 +782,7 @@ Bindings in `worker/wrangler.jsonc` (not `vars`):
   reach the production database through wrangler's platform proxy. The binding
   name MUST stay `EVENTS_DB` (`src/test/worker/eventStoreConfig.test.ts` and
   `src/test/worker/galleryConfig.test.ts` fail if it drifts).
-- `EVENTS_KV` (KV) - bound for **gallery keys only** (`gallery:manifest:v1`,
+- `GALLERY_KV` (KV) - bound for **gallery keys only** (`gallery:manifest:v1`,
   `gallery:hidden:v1`, `gallery:order:v1`). The legacy `events:v2` value is
   read only by the one-time seed (`events:seed`) and is not read or written by
   event routes; delete it after verification if you want. See "KV write
@@ -1135,7 +1135,7 @@ See "Event store (D1)" below.
 WARNING: **The authoritative event history is the Cloudflare D1 database bound as
 `EVENTS_DB` (database `autoboat-events`).** The KV events cache (`events:v2`)
 and the retired Discord archive channel are no longer read or written by normal
-event routes; `EVENTS_KV` is bound for gallery keys only.
+event routes; `GALLERY_KV` is bound for gallery keys only.
 
 ### Why D1 is the store
 
@@ -1295,7 +1295,7 @@ an already-invited bot" -- no channel message permissions are needed),
    passed (see "Operations" above). Then:
 
     ```bash
-    npx wrangler kv key delete events:v2 --binding EVENTS_KV --remote
+    npx wrangler kv key delete events:v2 --binding GALLERY_KV --remote
     ```
 
     and retire the old archive text channel (a manual Discord step; no code
@@ -1422,7 +1422,7 @@ explicitly configured; D1 neither extends nor shortens that window.
 | `events:status` shows `seeded: false` / warning `Event store is not seeded` | The seed never ran or did not verify. Run `cd worker && bun run events:seed` (preview with `-- --dry-run` first).                                              |
 | `events:seed` refuses: `audience-unconfigured`                       | `OFFICERS_CHANNEL_ID` is unset or blank, so events cannot be classified. Set it in `wrangler.jsonc` and verify with `/audiences` before seeding.               |
 | `events:seed` refuses: `discord-unavailable`                         | The Discord scheduled-events fetch failed (token, network, or guild id). No D1 writes happened; fix Discord access and rerun.                                    |
-| `events:seed` refuses: `legacy-kv-unreadable`                        | `EVENTS_KV` could not be read (binding or permissions). No D1 writes happened; fix the KV binding and rerun.                                                     |
+| `events:seed` refuses: `legacy-kv-unreadable`                        | `GALLERY_KV` could not be read (binding or permissions). No D1 writes happened; fix the KV binding and rerun.                                                     |
 | `events:seed` reports `ok: false` with `missingIds`                  | The seed wrote but verification found rows missing; rerun the seed (it is additive and resumable).                                                              |
 | Cron log `event store: skipped (event store has not been seeded...)` | Expected until step 6 of the setup runbook succeeds.                                                                                                             |
 | Cron log `event store: skipped (no officer channel configured...)`   | `OFFICERS_CHANNEL_ID` is blank. Fix the audience config and redeploy.                                                                                           |

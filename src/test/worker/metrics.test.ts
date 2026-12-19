@@ -304,7 +304,7 @@ describe("GET /telemetry/metrics route", () => {
                 ALLOWED_ORIGIN: PROD_ORIGIN,
                 CACHE_TTL_SECONDS: "180",
                 TELEMETRY_URL: telemetryUrl ?? `https://telemetry-${++urlCounter}.example`,
-                EVENTS_KV: {
+                GALLERY_KV: {
                     async get(key: string) {
                         return key in store ? store[key] : null;
                     },

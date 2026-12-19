@@ -435,7 +435,7 @@ export async function runSeed(env: Env, options: RunSeedOptions = {}): Promise<S
     }
     if (deleted === null) warnings.push(AUDIT_UNAVAILABLE_WARNING);
 
-    const readLegacy = options.readLegacy ?? ((e: Env) => readLegacyEvents(e.EVENTS_KV));
+    const readLegacy = options.readLegacy ?? ((e: Env) => readLegacyEvents(e.GALLERY_KV));
     let legacyEvents: CalendarEvent[] | null;
     try {
         legacyEvents = await readLegacy(env);

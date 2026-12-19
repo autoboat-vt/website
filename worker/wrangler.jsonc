@@ -236,17 +236,17 @@
     // KV namespace bound for gallery keys only (manifest, hidden list, order).
     //
     // Create the real IDs with:
-    //     wrangler kv namespace create EVENTS_KV
-    //     wrangler kv namespace create EVENTS_KV --preview
+    //     wrangler kv namespace create GALLERY_KV
+    //     wrangler kv namespace create GALLERY_KV --preview
     // and paste the output ids below. The placeholder values intentionally
     // will NOT deploy; replace them before running `wrangler deploy`.
     //
     // The legacy `events:v2` key is read only by the one-time seed and can be
     // deleted after the D1 store is verified; normal event routes no longer
-    // read or write EVENTS_KV.
+    // read or write GALLERY_KV.
     "kv_namespaces": [
         {
-            "binding": "EVENTS_KV",
+            "binding": "GALLERY_KV",
             "id": "b83111739d3a428bba5984e44924a52a",
             "preview_id": "8f756e36094f42b8a6f45d4b4247e1cf",
             "remote": true

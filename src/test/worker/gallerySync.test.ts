@@ -85,7 +85,7 @@ function makeBucket(keys: string[] = []) {
 
 function makeEnv(overrides: { kv?: ReturnType<typeof makeKv>; bucket?: ReturnType<typeof makeBucket> } = {}) {
     return {
-        EVENTS_KV: overrides.kv ?? makeKv(),
+        GALLERY_KV: overrides.kv ?? makeKv(),
         GALLERY_BUCKET: overrides.bucket ?? makeBucket(),
         DRIVE_GALLERY_FOLDER_ID: FOLDER,
         GOOGLE_SERVICE_ACCOUNT_EMAIL: "svc@example.com",

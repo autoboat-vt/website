@@ -135,7 +135,7 @@ export function resolveBotToken(
  *
  * NOTE: Unlike production Cloudflare bindings (methods on the prototype), the
  * Node binding objects from getPlatformProxy expose their methods as own
- * properties, so this spread copy keeps EVENTS_DB / EVENTS_KV usable while
+ * properties, so this spread copy keeps EVENTS_DB / GALLERY_KV usable while
  * injecting the token without mutating the proxy's env.
  */
 export function buildCliEnv(proxyEnv: Record<string, unknown>, token: string): Env {

@@ -590,7 +590,7 @@ describe("seed refuses, never deletes, and is idempotent", () => {
         const { kv, get } = makeKv({ fetchedAt: 1, events: [calendarEvent("legacy-1")] });
         stubDiscord({ eventsStatus: 500 });
 
-        const outcome = await runSeed(makeEnv(db, { EVENTS_KV: kv }), { now: NOW });
+        const outcome = await runSeed(makeEnv(db, { GALLERY_KV: kv }), { now: NOW });
 
         expect(outcome).toMatchObject({
             ok: false,
@@ -613,7 +613,7 @@ describe("seed refuses, never deletes, and is idempotent", () => {
         const { kv, get } = makeKv(undefined, new Error("kv outage"));
         stubDiscord({ events: [rawDiscordEvent("live-1")], auditEntries: [] });
 
-        const outcome = await runSeed(makeEnv(db, { EVENTS_KV: kv }), { now: NOW });
+        const outcome = await runSeed(makeEnv(db, { GALLERY_KV: kv }), { now: NOW });
 
         expect(outcome).toMatchObject({
             ok: false,
@@ -695,7 +695,7 @@ describe("seed refuses, never deletes, and is idempotent", () => {
         });
         const { kv } = makeKv({ fetchedAt: 1, events: [legacyPast] });
         stubDiscord({ events: [rawDiscordEvent("live-1")], auditEntries: [] });
-        const env = makeEnv(db, { EVENTS_KV: kv });
+        const env = makeEnv(db, { GALLERY_KV: kv });
 
         const first = await runSeed(env, { now: NOW });
         expect(first).toMatchObject({ ok: true, targetCount: 2, inserted: 2, updated: 0, seeded: true });
@@ -803,7 +803,7 @@ describe("persisted state survives a fresh Worker invocation", () => {
             auditEntries: [{ id: "900000000000000010", action_type: 102, target_id: "deleted-none" }],
         });
 
-        const outcome = await runSeed(makeEnv(first, { EVENTS_KV: kv }), { now: realNow });
+        const outcome = await runSeed(makeEnv(first, { GALLERY_KV: kv }), { now: realNow });
         expect(outcome).toMatchObject({ ok: true, seeded: true, targetCount: 2, inserted: 2 });
 
         // Fresh invocation: a new env and a new D1 double holding only the

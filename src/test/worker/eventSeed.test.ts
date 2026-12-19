@@ -142,7 +142,7 @@ function makeEnv(opts: { db?: FakeD1; kv?: unknown; overrides?: Record<string, u
         CACHE_TTL_SECONDS: "180",
         OFFICERS_CHANNEL_ID: OFFICER_CHANNEL,
         EVENTS_DB: opts.db as unknown as Env["EVENTS_DB"],
-        EVENTS_KV: (opts.kv ?? makeKv(null).kv) as unknown as Env["EVENTS_KV"],
+        GALLERY_KV: (opts.kv ?? makeKv(null).kv) as unknown as Env["GALLERY_KV"],
         ...opts.overrides,
     } as unknown as Env;
 }

@@ -69,7 +69,7 @@ const fetchWorker = worker.fetch as unknown as (
 ) => Promise<Response>;
 
 function call(method: string, path: string, body?: unknown, token?: string, env: Record<string, unknown> = {}) {
-    const full = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...env };
+    const full = { ...ENV, GALLERY_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...env };
     const headers: Record<string, string> = { Origin: PROD_ORIGIN };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -107,7 +107,7 @@ function manifestWithThree() {
 describe("GET /manage/gallery/order", () => {
     it("lists the visible photos in display order", async () => {
         const res = await call("GET", "/manage/gallery/order", undefined, await officerToken(), {
-            EVENTS_KV: makeKv({ "gallery:manifest:v1": manifestWithThree() }),
+            GALLERY_KV: makeKv({ "gallery:manifest:v1": manifestWithThree() }),
         }).res;
 
         expect(res.status).toBe(200);
@@ -121,7 +121,7 @@ describe("GET /manage/gallery/order", () => {
         const manifest = manifestWithThree();
         manifest.entries = manifest.entries.map((e) => (e.id === "bravo" ? { ...e, hidden: true } : e));
         const res = await call("GET", "/manage/gallery/order", undefined, await officerToken(), {
-            EVENTS_KV: makeKv({ "gallery:manifest:v1": manifest }),
+            GALLERY_KV: makeKv({ "gallery:manifest:v1": manifest }),
         }).res;
 
         const body = (await res.json()) as { images: { id: string }[] };
@@ -148,7 +148,7 @@ describe("PUT /manage/gallery/order", () => {
             "/manage/gallery/order",
             { keys: ["drive:alpha", "drive:charlie", "drive:bravo"] },
             await officerToken(),
-            { EVENTS_KV: kv },
+            { GALLERY_KV: kv },
         ).res;
 
         expect(res.status).toBe(200);
@@ -161,7 +161,7 @@ describe("PUT /manage/gallery/order", () => {
         // that from silently matching nothing.
         const kv = makeKv({ "gallery:manifest:v1": manifestWithThree() });
         const res = await call("PUT", "/manage/gallery/order", { ids: ["alpha"] }, await officerToken(), {
-            EVENTS_KV: kv,
+            GALLERY_KV: kv,
         }).res;
 
         expect(res.status).toBe(200);
@@ -178,7 +178,7 @@ describe("PUT /manage/gallery/order", () => {
             "/manage/gallery/order",
             { keys: ["site:/images/x.webp", "drive:alpha"] },
             await officerToken(),
-            { EVENTS_KV: kv },
+            { GALLERY_KV: kv },
         ).res;
 
         expect(res.status).toBe(200);
@@ -190,7 +190,7 @@ describe("PUT /manage/gallery/order", () => {
         const kv = makeKv({ "gallery:manifest:v1": manifestWithThree() });
         await (
             await call("PUT", "/manage/gallery/order", { ids: ["alpha", "charlie", "bravo"] }, await officerToken(), {
-                EVENTS_KV: kv,
+                GALLERY_KV: kv,
             })
         ).res;
 
@@ -202,7 +202,7 @@ describe("PUT /manage/gallery/order", () => {
         // Normal case: a photo was uploaded after the order was arranged.
         const kv = makeKv({ "gallery:manifest:v1": manifestWithThree() });
         const res = await call("PUT", "/manage/gallery/order", { ids: ["alpha"] }, await officerToken(), {
-            EVENTS_KV: kv,
+            GALLERY_KV: kv,
         }).res;
 
         expect(res.status).toBe(200);
@@ -215,7 +215,7 @@ describe("PUT /manage/gallery/order", () => {
         // Harmless: the stored list is not pruned, so a stale id is expected.
         const kv = makeKv({ "gallery:manifest:v1": manifestWithThree() });
         const res = await call("PUT", "/manage/gallery/order", { ids: ["gone", "alpha"] }, await officerToken(), {
-            EVENTS_KV: kv,
+            GALLERY_KV: kv,
         }).res;
 
         expect(res.status).toBe(200);
@@ -255,7 +255,7 @@ describe("PUT /manage/gallery/order", () => {
         // whole TTL.
         const kv = makeKv();
         const res = await call("PUT", "/manage/gallery/order", { ids: ["alpha"] }, await officerToken(), {
-            EVENTS_KV: kv,
+            GALLERY_KV: kv,
         }).res;
 
         expect(res.status).toBe(404);

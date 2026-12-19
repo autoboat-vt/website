@@ -90,10 +90,10 @@ describe("worker binding configuration", () => {
         expect(bindingsInBlock("r2_buckets")).toContain("GALLERY_BUCKET");
     });
 
-    it("binds the KV namespace as EVENTS_KV", () => {
+    it("binds the KV namespace as GALLERY_KV", () => {
         // Same failure shape: an undefined KV leaves the calendar empty and the
         // gallery manifest unreadable, with no error surfaced to the visitor.
-        expect(bindingsInBlock("kv_namespaces")).toContain("EVENTS_KV");
+        expect(bindingsInBlock("kv_namespaces")).toContain("GALLERY_KV");
     });
 
     it("declares every bucket/KV/D1 binding the Worker reads off env", () => {

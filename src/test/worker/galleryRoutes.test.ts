@@ -126,7 +126,7 @@ async function call(
     method = "GET",
     options: { token?: string; body?: unknown; env?: Record<string, unknown>; headers?: Record<string, string> } = {},
 ) {
-    const env = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...options.env };
+    const env = { ...ENV, GALLERY_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...options.env };
     const { ctx } = makeCtx();
     const headers: Record<string, string> = { Origin: PROD_ORIGIN, ...options.headers };
     if (options.token) headers.Authorization = `Bearer ${options.token}`;
@@ -177,7 +177,7 @@ describe("GET /gallery", () => {
             warning: "1 image still copying.",
         };
         const { res } = await call("/gallery", "GET", {
-            env: { EVENTS_KV: makeKv({ "gallery:manifest:v1": manifest }) },
+            env: { GALLERY_KV: makeKv({ "gallery:manifest:v1": manifest }) },
         });
         const body = (await res.json()) as { images: { id: string }[]; pending: number };
         expect(body.images.map((i) => i.id)).toEqual(["ready"]);
@@ -355,7 +355,7 @@ describe("GET /gallery/:photoId", () => {
             warning: null,
         };
         const { res } = await call("/gallery/drive-photo-1", "GET", {
-            env: { EVENTS_KV: makeKv({ "gallery:manifest:v1": manifest }) },
+            env: { GALLERY_KV: makeKv({ "gallery:manifest:v1": manifest }) },
         });
         expect(res.status).toBe(200);
         expect(res.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
@@ -383,11 +383,11 @@ describe("GET /gallery/:photoId", () => {
         };
         const kv = makeKv({ "gallery:manifest:v1": manifest });
 
-        const hiddenRes = await call("/gallery/hidden-1", "GET", { env: { EVENTS_KV: kv } });
+        const hiddenRes = await call("/gallery/hidden-1", "GET", { env: { GALLERY_KV: kv } });
         expect(hiddenRes.res.status).toBe(404);
         expect(hiddenRes.res.headers.get("Cache-Control")).toBe("no-store");
 
-        const pendingRes = await call("/gallery/pending-1", "GET", { env: { EVENTS_KV: kv } });
+        const pendingRes = await call("/gallery/pending-1", "GET", { env: { GALLERY_KV: kv } });
         expect(pendingRes.res.status).toBe(404);
     });
 
@@ -542,7 +542,7 @@ describe("GET /gallery/:photoId", () => {
 
         const { res } = await call("/gallery/xss-1", "GET", {
             env: {
-                EVENTS_KV: makeKv({ "gallery:manifest:v1": manifest }),
+                GALLERY_KV: makeKv({ "gallery:manifest:v1": manifest }),
                 SITE_ORIGIN: "https://site.example.edu",
             },
         });
@@ -598,7 +598,7 @@ describe("POST /manage/gallery", () => {
         file?: { name: string; type: string; bytes: Uint8Array };
         env?: Record<string, unknown>;
     }) {
-        const env = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...options.env };
+        const env = { ...ENV, GALLERY_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...options.env };
         const { ctx, promises } = makeCtx();
         const headers: Record<string, string> = { Origin: PROD_ORIGIN };
         if (options.token) headers.Authorization = `Bearer ${options.token}`;
@@ -644,7 +644,7 @@ describe("POST /manage/gallery", () => {
     });
 
     it("rejects a body that is not multipart", async () => {
-        const env = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket() };
+        const env = { ...ENV, GALLERY_KV: makeKv(), GALLERY_BUCKET: makeBucket() };
         const { ctx } = makeCtx();
         const request = new Request("https://worker.example/manage/gallery", {
             method: "POST",
@@ -720,7 +720,7 @@ describe("POST /manage/gallery", () => {
         const { res } = await upload({
             token: await officerToken(),
             file: { name: "boat.jpg", type: "", bytes: JPEG },
-            env: { GOOGLE_PRIVATE_KEY: privateKey, GALLERY_BUCKET: bucket, EVENTS_KV: kv },
+            env: { GOOGLE_PRIVATE_KEY: privateKey, GALLERY_BUCKET: bucket, GALLERY_KV: kv },
         });
         expect(res.status).toBe(201);
         const body = (await res.json()) as { id: string; name: string; mirrored: boolean };
@@ -730,7 +730,7 @@ describe("POST /manage/gallery", () => {
     });
 
     it("returns 503 when Drive is not configured, after the session check", async () => {
-        const env = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket(), DRIVE_GALLERY_FOLDER_ID: "" };
+        const env = { ...ENV, GALLERY_KV: makeKv(), GALLERY_BUCKET: makeBucket(), DRIVE_GALLERY_FOLDER_ID: "" };
         const { ctx } = makeCtx();
         const request = new Request("https://worker.example/manage/gallery", {
             method: "POST",
@@ -744,7 +744,7 @@ describe("POST /manage/gallery", () => {
     it("still refuses a non-officer even when Drive is unconfigured", async () => {
         // The session check must run FIRST, so configuration state cannot be
         // used to probe the endpoint.
-        const env = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket(), DRIVE_GALLERY_FOLDER_ID: "" };
+        const env = { ...ENV, GALLERY_KV: makeKv(), GALLERY_BUCKET: makeBucket(), DRIVE_GALLERY_FOLDER_ID: "" };
         const { ctx } = makeCtx();
         const request = new Request("https://worker.example/manage/gallery", {
             method: "POST",

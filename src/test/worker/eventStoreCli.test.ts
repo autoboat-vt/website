@@ -79,7 +79,7 @@ function makeProxyEnv(overrides: Record<string, unknown> = {}): Record<string, u
         OFFICERS_CHANNEL_ID: OFFICER_CHANNEL,
         CACHE_TTL_SECONDS: "180",
         EVENTS_DB: new FakeD1(),
-        EVENTS_KV: { get: jest.fn(async () => null) },
+        GALLERY_KV: { get: jest.fn(async () => null) },
         ...overrides,
     };
 }
@@ -551,7 +551,7 @@ describe("runEventStoreCli with the real seed and status functions", () => {
 
         const result = await runHarness({
             argv: ["seed", "--dry-run"],
-            proxyEnv: makeProxyEnv({ EVENTS_DB: db, EVENTS_KV: kv }),
+            proxyEnv: makeProxyEnv({ EVENTS_DB: db, GALLERY_KV: kv }),
             seedImpl: (env, options) => runSeed(env, { ...options, now: NOW }),
         });
 
@@ -575,7 +575,7 @@ describe("runEventStoreCli with the real seed and status functions", () => {
 
         const result = await runHarness({
             argv: ["seed"],
-            proxyEnv: makeProxyEnv({ EVENTS_DB: db, EVENTS_KV: kv }),
+            proxyEnv: makeProxyEnv({ EVENTS_DB: db, GALLERY_KV: kv }),
             seedImpl: (env, options) => runSeed(env, { ...options, now: NOW }),
         });
 

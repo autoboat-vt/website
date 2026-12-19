@@ -26,7 +26,7 @@ export interface Env {
      *
      * WARNING: Do NOT "clean this up" by building a per-request copy with
      * `{ ...env }`. Cloudflare bindings expose their methods on the prototype,
-     * so a spread copy drops `EVENTS_KV.get`/`.put` and `EVENTS_DB.prepare`
+     * so a spread copy drops `GALLERY_KV.get`/`.put` and `EVENTS_DB.prepare`
      * and the gallery and event store silently stop working.
      */
     origin?: string;
@@ -75,7 +75,7 @@ export interface Env {
      * The legacy `events:v2` key is read only by the one-time seed and is not
      * read or written by normal event routes after cutover.
      */
-    EVENTS_KV: KVNamespace;
+    GALLERY_KV: KVNamespace;
     /**
      * Discord application OAuth2 client id. Public (it appears in the
      * authorize URL the browser visits).
@@ -166,7 +166,7 @@ export interface Env {
 /**
  * KV layout.
  *
- * WARNING: `EVENTS_KV` is bound for GALLERY keys only (`gallery:manifest:v1`,
+ * WARNING: `GALLERY_KV` is bound for GALLERY keys only (`gallery:manifest:v1`,
  * `gallery:hidden:v1`, `gallery:order:v1`; see `gallerySync.ts`). The event
  * history lives in the D1 event store (`EVENTS_DB`), and the legacy `events:v2`
  * key is read only by the one-time seed in `eventSeed.ts` -- do not add event

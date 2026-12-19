@@ -201,7 +201,7 @@ export async function handleGetGalleryPhotoPage(
     const canonicalOrigin = validSiteOrigin ?? DEFAULT_SITE_ORIGIN;
     const isWorkerLoop = request.headers.get("X-Autoboat-Worker") === "1";
 
-    const manifest = env.EVENTS_KV ? await loadManifest(env) : null;
+    const manifest = env.GALLERY_KV ? await loadManifest(env) : null;
     const driveEntry = manifest ? renderableEntries(manifest).find((entry) => entry.id === photoId) : undefined;
     const curated = !driveEntry ? ALL_GALLERY_IMAGES.find((img) => curatedPhotoId(img.src) === photoId) : undefined;
 

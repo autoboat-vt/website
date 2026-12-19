@@ -67,9 +67,9 @@ describe("D1 event store config", () => {
         expect(eventsDb?.preview_database_id).toBeUndefined();
     });
 
-    it("keeps the EVENTS_KV binding for gallery keys", () => {
+    it("keeps the GALLERY_KV binding for gallery keys", () => {
         const kvBindings = (config.kv_namespaces ?? []).map((entry) => entry.binding);
-        expect(kvBindings).toContain("EVENTS_KV");
+        expect(kvBindings).toContain("GALLERY_KV");
     });
 
     it("removes ARCHIVE_CHANNEL_ID from wrangler.jsonc", () => {

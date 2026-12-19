@@ -91,7 +91,7 @@ which is what the website consumes. The Worker owns:
   `ctx.waitUntil` (`persistRefresh`), so the response isn't blocked on the write.
   JSON responses also send `Cache-Control: public, max-age=<TTL>` -- the client
   must fetch with `cache: "no-store"` or the browser cache defeats background
-  polling. `EVENTS_KV` is bound for GALLERY keys only; the legacy `events:v2`
+  polling. `GALLERY_KV` is bound for GALLERY keys only; the legacy `events:v2`
   value is read ONLY by the one-time seed (see "The event store (D1)").
 
 ### WARNING: CORS must ECHO the caller's Origin, not send a fixed one
@@ -114,7 +114,7 @@ time** (`x-cache: HIT`, real events).
   env-only response helpers pick it up.
 - WARNING: **Do NOT build the per-request env with `{ ...env }`.** Cloudflare
   bindings put methods on the prototype, so a spread copy drops
-  `EVENTS_KV.get`/`.put` and `EVENTS_DB.prepare`/`.batch` and the gallery and
+  `GALLERY_KV.get`/`.put` and `EVENTS_DB.prepare`/`.batch` and the gallery and
   event store silently stop working. Mutate the env object (`env.origin = ...`).
 - WARNING: **`Vary: Origin` must be sent even when ACAO is omitted**, or a shared
   cache serves an allowed caller's header-carrying response to a disallowed one.
@@ -235,7 +235,7 @@ officer event survives on `/officers/*` and stays hidden on the public routes.
 
 ## Write budget and D1 limits (do not regress this)
 
-WARNING: **`EVENTS_KV` is now GALLERY-ONLY** (`gallery:manifest:v1`,
+WARNING: **`GALLERY_KV` is now GALLERY-ONLY** (`gallery:manifest:v1`,
 `gallery:hidden:v1`, `gallery:order:v1`; see `gallerySync.ts`). Event reads and
 writes do not touch KV at all after cutover -- the legacy `events:v2` value is
 read only by the one-time seed (`eventSeed.ts`). Do not add an event key back to
@@ -864,7 +864,7 @@ autoboat-events <name>`.
 The event history used to live in ONE KV value (`events:v2`) rewritten in full
 on every miss, and later in an officer-only Discord archive channel. Both are
 gone: the D1 event store (`EVENTS_DB`, database `autoboat-events`) is now the
-single durable store, and `EVENTS_KV` is bound for gallery keys only. D1 gives
+single durable store, and `GALLERY_KV` is bound for gallery keys only. D1 gives
 row-level writes (only the changed events are written, not the whole blob),
 real transactions per batch, and an operator-visible status without a Discord
 channel or message-rate-limit dance.
@@ -1010,7 +1010,7 @@ a past event, which is what it would look like anyway.
   deploy the Worker -> run `events:seed` (optionally `--dry-run` first) ->
   verify with `events:status`, `/events`, `/officers/events`, `/calendar.ics`,
   and cron logs -> later optional cleanup of the `events:v2` KV key
-  (`wrangler kv key delete events:v2 --binding EVENTS_KV --remote`) and the old
+  (`wrangler kv key delete events:v2 --binding GALLERY_KV --remote`) and the old
   archive Discord channel. Until the seed completes, routes serve merged live
   data without persisting.
 - `EVENTS_DB` unbound or migrations not applied: reads return 502, cron/status
@@ -1083,7 +1083,7 @@ Bindings (declared in `worker/wrangler.jsonc`):
   `events`, `store_state`, `pending_vanished` (see "The event store (D1)"). The
   binding name MUST be `EVENTS_DB` (the Worker reads `env.EVENTS_DB`);
   `eventStoreConfig.test.ts` and `galleryConfig.test.ts` fail if it drifts.
-- `EVENTS_KV` -- KV namespace bound for GALLERY keys only (`gallery:manifest:v1`,
+- `GALLERY_KV` -- KV namespace bound for GALLERY keys only (`gallery:manifest:v1`,
   `gallery:hidden:v1`, `gallery:order:v1`). Event routes no longer read or write
   KV; the legacy `events:v2` key is read only by the one-time seed.
 - `GALLERY_BUCKET` -- R2 bucket mirroring gallery images (see
@@ -1151,7 +1151,7 @@ NOTE: redeploying does NOT disturb the secrets -- Cloudflare secrets survive
 - `src/test/worker/eventStoreConfig.test.ts` -- `wrangler.jsonc` `d1_databases`
   binding `EVENTS_DB` (database name, placeholder id, `migrations_dir`,
   `remote: true`), the presence of `.sql` files under `worker/migrations/`,
-  absence of `ARCHIVE_CHANNEL_ID`, and `EVENTS_KV` still bound.
+  absence of `ARCHIVE_CHANNEL_ID`, and `GALLERY_KV` still bound.
 - `src/test/worker/eventStoreSafety.test.ts` -- the three safety rules ported to
   D1: unseeded persist-free and reconcile skipped, failed/partial Discord read
   never writes events, audience-invalid never writes, seed refuses and never

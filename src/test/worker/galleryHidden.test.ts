@@ -109,7 +109,7 @@ function manifestWithTwo() {
 async function patch(fileId: string, body: unknown, token?: string, env: Record<string, unknown> = {}) {
     const full = {
         ...ENV,
-        EVENTS_KV: makeKv(),
+        GALLERY_KV: makeKv(),
         GALLERY_BUCKET: makeBucket(),
         ...env,
     };
@@ -127,7 +127,7 @@ async function patch(fileId: string, body: unknown, token?: string, env: Record<
 describe("PATCH /manage/gallery/{id}", () => {
     it("hides a photo", async () => {
         const kv = makeKv({ "gallery:manifest:v1": manifestWithTwo() });
-        const { res } = await patch("photo-one", { hidden: true }, await officerToken(), { EVENTS_KV: kv });
+        const { res } = await patch("photo-one", { hidden: true }, await officerToken(), { GALLERY_KV: kv });
 
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual({ id: "photo-one", hidden: true });
@@ -138,7 +138,7 @@ describe("PATCH /manage/gallery/{id}", () => {
         // the mirror -- restoring depends on those bytes still being there.
         const bucket = makeBucket();
         const kv = makeKv({ "gallery:manifest:v1": manifestWithTwo() });
-        await patch("photo-one", { hidden: true }, await officerToken(), { EVENTS_KV: kv, GALLERY_BUCKET: bucket });
+        await patch("photo-one", { hidden: true }, await officerToken(), { GALLERY_KV: kv, GALLERY_BUCKET: bucket });
 
         expect(bucket.deleted).toEqual([]);
     });
@@ -147,7 +147,7 @@ describe("PATCH /manage/gallery/{id}", () => {
         // The entry has to survive so the officer's restore list can show a
         // thumbnail and restoring is a flag flip rather than a re-copy.
         const kv = makeKv({ "gallery:manifest:v1": manifestWithTwo() });
-        await patch("photo-one", { hidden: true }, await officerToken(), { EVENTS_KV: kv });
+        await patch("photo-one", { hidden: true }, await officerToken(), { GALLERY_KV: kv });
 
         const stored = kv.store["gallery:manifest:v1"] as { entries: { id: string; hidden: boolean }[] };
         expect(stored.entries).toHaveLength(2);
@@ -158,7 +158,7 @@ describe("PATCH /manage/gallery/{id}", () => {
         // Rebuilt manifests re-apply this set, which is what makes hiding survive
         // a Drive re-list.
         const kv = makeKv({ "gallery:manifest:v1": manifestWithTwo() });
-        await patch("photo-one", { hidden: true }, await officerToken(), { EVENTS_KV: kv });
+        await patch("photo-one", { hidden: true }, await officerToken(), { GALLERY_KV: kv });
 
         const stored = kv.store["gallery:hidden:v1"] as { ids: string[] };
         expect(stored.ids).toEqual(["photo-one"]);
@@ -167,11 +167,11 @@ describe("PATCH /manage/gallery/{id}", () => {
     it("removes a hidden photo from the public manifest", async () => {
         const kv = makeKv({ "gallery:manifest:v1": manifestWithTwo() });
         const token = await officerToken();
-        await patch("photo-one", { hidden: true }, token, { EVENTS_KV: kv });
+        await patch("photo-one", { hidden: true }, token, { GALLERY_KV: kv });
 
         const request = new Request("https://worker.example/gallery", { headers: { Origin: PROD_ORIGIN } });
         const { ctx } = makeCtx();
-        const res = await fetchWorker(request, { ...ENV, EVENTS_KV: kv, GALLERY_BUCKET: makeBucket() }, ctx);
+        const res = await fetchWorker(request, { ...ENV, GALLERY_KV: kv, GALLERY_BUCKET: makeBucket() }, ctx);
         const body = (await res.json()) as { images: { id: string }[] };
 
         expect(body.images.map((i) => i.id)).toEqual(["photo-two"]);
@@ -183,7 +183,7 @@ describe("PATCH /manage/gallery/{id}", () => {
             "gallery:hidden:v1": { ids: ["photo-one"], updatedAt: 1 },
         });
         const token = await officerToken();
-        const { res } = await patch("photo-one", { hidden: false }, token, { EVENTS_KV: kv });
+        const { res } = await patch("photo-one", { hidden: false }, token, { GALLERY_KV: kv });
 
         expect(res.status).toBe(200);
         const stored = kv.store["gallery:hidden:v1"] as { ids: string[] };
@@ -220,7 +220,7 @@ describe("PATCH /manage/gallery/{id}", () => {
 
     it("404s for a photo the manifest does not contain", async () => {
         const kv = makeKv({ "gallery:manifest:v1": manifestWithTwo() });
-        const { res } = await patch("not-in-there", { hidden: true }, await officerToken(), { EVENTS_KV: kv });
+        const { res } = await patch("not-in-there", { hidden: true }, await officerToken(), { GALLERY_KV: kv });
         expect(res.status).toBe(404);
     });
 
@@ -239,7 +239,7 @@ describe("PATCH /manage/gallery/{id}", () => {
 
 describe("GET /manage/gallery/hidden", () => {
     async function listHidden(token?: string, env: Record<string, unknown> = {}) {
-        const full = { ...ENV, EVENTS_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...env };
+        const full = { ...ENV, GALLERY_KV: makeKv(), GALLERY_BUCKET: makeBucket(), ...env };
         const headers: Record<string, string> = { Origin: PROD_ORIGIN };
         if (token) headers.Authorization = `Bearer ${token}`;
         const request = new Request("https://worker.example/manage/gallery/hidden", { headers });
@@ -251,7 +251,7 @@ describe("GET /manage/gallery/hidden", () => {
         const manifest = { ...manifestWithTwo() };
         manifest.entries = manifest.entries.map((e) => (e.id === "photo-one" ? { ...e, hidden: true } : e));
         const res = await listHidden(await officerToken(), {
-            EVENTS_KV: makeKv({ "gallery:manifest:v1": manifest }),
+            GALLERY_KV: makeKv({ "gallery:manifest:v1": manifest }),
         });
 
         expect(res.status).toBe(200);
