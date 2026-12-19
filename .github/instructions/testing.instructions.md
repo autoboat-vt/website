@@ -8,7 +8,7 @@ applyTo: "src/test/**, jest.config.js"
 
 - Tests live in `src/test/` mirroring `src/` structure (`src/test/components/`, `src/test/pages/`, `src/test/lib/`)
 - Test match: `<rootDir>/src/**/*.{test,spec}.{ts,tsx}`
-- `src/test/setup.ts` polyfills `TextEncoder`/`TextDecoder` (needed by react-router's dev bundle) and `window.matchMedia`
+- `src/test/setup.ts` polyfills `TextEncoder`/`TextDecoder` (needed by react-router's dev bundle), `window.matchMedia`, `window.PointerEvent`, a no-op `window.scrollTo` (App calls it on navigation; jsdom logs "Not implemented" otherwise), and a null-returning `HTMLCanvasElement.prototype.getContext` (jsdom logs "Not implemented" without the `canvas` package; seo.test.ts treats a null context as "no text metrics" and skips the pixel-width check)
 - Mocks in `src/test/__mocks__/`: CSS -> `styleMock.js`, images -> `fileMock.js`, `leaflet.ts`, `react-leaflet.tsx`, `BoatMarker.tsx`
 - **The VS Code `runTests` tool does NOT pick up `jest.config.js`** - it runs in a node env and fails with `document is not defined`. Run tests via `bun run test` or `npx jest` in a terminal instead.
 - WARNING: Jest's default cache directory resolves under `.vscode/tmp` in this environment, which the terminal sandbox blocks: `EPERM: operation not permitted, realpath '/Users/<you>/.vscode/tmp/...'`. When `bun run test` fails that way, run `npx jest --cache-directory "$TMPDIR/jest-cache"` instead.

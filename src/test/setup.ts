@@ -33,6 +33,22 @@ if (typeof window !== "undefined" && typeof window.PointerEvent === "undefined")
     window.PointerEvent = PointerEventPolyfill as unknown as typeof PointerEvent;
 }
 
+// jsdom does not implement window.scrollTo (App.tsx calls it on navigation).
+// Without a stub every render spams "Not implemented: window.scrollTo".
+if (typeof window !== "undefined" && typeof window.scrollTo !== "function") {
+    window.scrollTo = (() => {}) as typeof window.scrollTo;
+}
+
+// jsdom's HTMLCanvasElement.getContext throws "Not implemented" without the
+// `canvas` package. seo.test.ts treats a null context as "no text metrics in
+// this environment" and skips the pixel-width assertion, so return null quietly.
+if (typeof window !== "undefined" && typeof window.HTMLCanvasElement !== "undefined") {
+    const canvasProto = window.HTMLCanvasElement.prototype;
+    if (typeof canvasProto.getContext === "function") {
+        canvasProto.getContext = (() => null) as typeof canvasProto.getContext;
+    }
+}
+
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
     window.matchMedia = (query: string) => ({
         matches: false,

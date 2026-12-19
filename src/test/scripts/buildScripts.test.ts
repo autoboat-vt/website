@@ -30,9 +30,13 @@ const BASE_HTML = `<!doctype html>
 `;
 
 function runNodeScript(scriptName: string, args: string[], env: Record<string, string | undefined> = {}): string {
+    // Pipe stderr so the scripts' deliberate failure cases (generate-sitemap,
+    // docs-stubs) do not dump their stack traces into the Jest output. The
+    // thrown error still carries stderr for callers that want to assert on it.
     return execFileSync(process.execPath, [join(SCRIPTS_DIR, scriptName), ...args], {
         encoding: "utf8",
         env: { ...process.env, ...env },
+        stdio: ["ignore", "pipe", "pipe"],
     });
 }
 
