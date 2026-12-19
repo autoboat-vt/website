@@ -14,8 +14,11 @@
  * fail open, anyone can post to the team calendar.
  */
 
+import { eventToRow } from "../../../worker/src/eventStore";
+import type { CalendarEvent } from "../../../worker/src/events";
 import worker from "../../../worker/src/index";
 import { createSession, signPayload } from "../../../worker/src/session";
+import { FakeD1 } from "./d1Fake";
 
 const SECRET = "test-session-secret";
 const GUILD = "1017960606403416085";
@@ -45,19 +48,44 @@ const ENV = {
  */
 const FUTURE = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
-/** KV stub that records writes so the archive-merge assertion can inspect them. */
-function makeKv(store: Record<string, unknown> = {}) {
-    const writes: Record<string, unknown> = {};
+/**
+ * Build a D1 double seeded like a migrated store.
+ *
+ * Defaults to a seeded store with a stale (`null`) `fetched_at`, so manage
+ * writes run the real gate path unless a test opts out.
+ */
+function makeDb(opts: { seeded?: boolean; fetchedAt?: number | null; events?: CalendarEvent[] } = {}): FakeD1 {
+    const db = new FakeD1();
+    const seeded = opts.seeded !== false;
+    db.seedStoreState({
+        seeded: seeded ? 1 : 0,
+        seeded_at: seeded ? 500 : null,
+        fetched_at: opts.fetchedAt === undefined ? null : opts.fetchedAt,
+    });
+    for (const event of opts.events ?? []) {
+        db.seedEventRow(eventToRow(event, 1000));
+    }
+    return db;
+}
+
+/** A normalized `CalendarEvent` as the D1 store holds it. */
+function storedEvent(id: string, overrides: Partial<CalendarEvent> = {}): CalendarEvent {
     return {
-        store,
-        writes,
-        async get(key: string) {
-            return key in store ? store[key] : null;
-        },
-        async put(key: string, value: string) {
-            writes[key] = JSON.parse(value);
-            store[key] = JSON.parse(value);
-        },
+        id,
+        name: `Event ${id}`,
+        description: null,
+        start: FUTURE,
+        end: null,
+        status: "scheduled",
+        location: null,
+        userCount: null,
+        isRecurring: false,
+        image: null,
+        recurrenceRule: null,
+        cancelledDates: [],
+        channelId: PUBLIC_CHANNEL,
+        audience: "public",
+        ...overrides,
     };
 }
 
@@ -137,7 +165,8 @@ function discordCreatedEvent(overrides: Record<string, unknown> = {}) {
 }
 
 interface RequestOptions {
-    kv?: ReturnType<typeof makeKv>;
+    /** D1 double; defaults to a seeded store. Pass `null` to model an unbound EVENTS_DB. */
+    db?: FakeD1 | null;
     env?: Record<string, string | undefined>;
     token?: string | null;
     origin?: string;
@@ -145,7 +174,7 @@ interface RequestOptions {
 }
 
 async function call(path: string, method: string, opts: RequestOptions = {}) {
-    const kv = opts.kv ?? makeKv();
+    const db = opts.db === undefined ? makeDb() : opts.db;
     const { ctx, promises } = makeCtx();
     const headers = new Headers();
     if (opts.origin) headers.set("Origin", opts.origin);
@@ -157,11 +186,11 @@ async function call(path: string, method: string, opts: RequestOptions = {}) {
             headers,
             body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
         }),
-        { ...ENV, ...opts.env, EVENTS_KV: kv } as never,
+        { ...ENV, ...opts.env, ...(db === null ? {} : { EVENTS_DB: db }) } as never,
         ctx as never,
     );
     await Promise.all(promises);
-    return { res, kv };
+    return { res, db };
 }
 
 /** A valid officer session token. */
@@ -653,96 +682,93 @@ describe("POST /manage/events -- creation", () => {
         expect(body.event.audience).toBe("officer");
     });
 
-    it("writes the new event into the KV archive so it is visible immediately", async () => {
+    it("persists the new event in D1 so it is visible on the next fresh read", async () => {
         const token = await officerToken();
+        const db = makeDb({ fetchedAt: Date.now() });
         stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
-        // Seed a POPULATED archive: a cold one is deliberately left alone (see
-        // the next test), so the merge path only runs over real history.
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now(), events: [] } });
-        await call("/manage/events", "POST", { body: validBody, token, kv });
+        const { res } = await call("/manage/events", "POST", { body: validBody, token, db });
+        expect(res.status).toBe(201);
 
-        const stored = kv.writes["events:v2"] as { events: { id: string }[] } | undefined;
-        expect(stored?.events.map((e) => e.id)).toContain("evt-1");
+        // Stored immediately under ctx.waitUntil; the row survives storage.
+        expect(db.eventRows.has("evt-1")).toBe(true);
+
+        // A fresh store read serves the inserted row with ZERO Discord calls:
+        // any fetch here is a bug.
+        global.fetch = (async () => {
+            throw new Error("fresh read must not call Discord");
+        }) as unknown as typeof fetch;
+        const read = await call("/events", "GET", { db });
+        expect(read.res.status).toBe(200);
+        expect(read.res.headers.get("X-Cache")).toBe("HIT");
+        const body = (await read.res.json()) as { id: string }[];
+        expect(body.map((e) => e.id)).toContain("evt-1");
     });
 
-    it("leaves a COLD cache untouched rather than seeding a one-event archive", async () => {
-        // WARNING: Writing `[created]` with a fresh `fetchedAt` would make the
-        // calendar show ONLY the new event for a whole TTL, because the next
-        // read would consider the archive current and skip Discord.
+    it("does not bump store_state.fetched_at when creating an event", async () => {
+        // Reads always read the events table, so the event is visible without
+        // extending freshness -- bumping fetched_at would delay the refresh
+        // that reveals other Discord changes.
         const token = await officerToken();
+        const fetchedAt = Date.now() - 60_000;
+        const db = makeDb({ fetchedAt });
         stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
-        const kv = makeKv();
-        const { res } = await call("/manage/events", "POST", { body: validBody, token, kv });
+        await call("/manage/events", "POST", { body: validBody, token, db });
+
+        expect(db.stateRow.fetched_at).toBe(fetchedAt);
+        expect(db.writes.filter((w) => w.kind === "upsert-state")).toHaveLength(0);
+    });
+
+    it("preserves existing stored events when adding the new one", async () => {
+        const token = await officerToken();
+        const db = makeDb({ events: [storedEvent("old-1", { name: "Old Meeting", status: "completed" })] });
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
+        await call("/manage/events", "POST", { body: validBody, token, db });
+
+        expect(Array.from(db.eventRows.keys()).sort()).toEqual(["evt-1", "old-1"]);
+    });
+
+    it("skips the store write when the store is not seeded, and still returns 201", async () => {
+        const token = await officerToken();
+        const db = makeDb({ seeded: false });
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
+        const { res } = await call("/manage/events", "POST", { body: validBody, token, db });
 
         expect(res.status).toBe(201);
-        expect(kv.writes["events:v2"]).toBeUndefined();
+        expect(db.eventRows.has("evt-1")).toBe(false);
+        expect(db.writes).toHaveLength(0);
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("event create: store write skipped"));
+        logSpy.mockRestore();
     });
 
-    it("preserves existing archived events when merging the new one", async () => {
+    it("skips the store write when the audience config is invalid, and still returns 201", async () => {
         const token = await officerToken();
+        const db = makeDb();
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
         stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
-        const kv = makeKv({
-            "events:v2": {
-                fetchedAt: Date.now(),
-                events: [
-                    {
-                        id: "old-1",
-                        name: "Old Meeting",
-                        start: "2026-09-01T19:00:00.000Z",
-                        end: null,
-                        status: "completed",
-                        description: null,
-                        location: null,
-                        userCount: null,
-                        isRecurring: false,
-                        image: null,
-                        recurrenceRule: null,
-                        cancelledDates: [],
-                        channelId: PUBLIC_CHANNEL,
-                        audience: "public",
-                    },
-                ],
-            },
-        });
-        await call("/manage/events", "POST", { body: validBody, token, kv });
-
-        const stored = kv.writes["events:v2"] as { events: { id: string }[] };
-        expect(stored.events.map((e) => e.id).sort()).toEqual(["evt-1", "old-1"]);
-    });
-
-    it("preserves messageIds and messageIdsChannelId across create and honors RETENTION_DAYS", async () => {
-        const token = await officerToken();
-        stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
-        let putOptions: unknown;
-        const baseKv = makeKv({
-            "events:v2": {
-                fetchedAt: Date.now(),
-                events: [],
-                messageIds: { "old-1": "msg-old-1" },
-                messageIdsChannelId: "1577180088313839707",
-            },
-        });
-        const kv = {
-            ...baseKv,
-            async put(key: string, value: string, options?: unknown) {
-                putOptions = options;
-                return baseKv.put(key, value);
-            },
-        };
-        await call("/manage/events", "POST", {
+        const { res } = await call("/manage/events", "POST", {
             body: validBody,
             token,
-            kv,
-            env: { RETENTION_DAYS: "30" },
+            db,
+            env: { OFFICERS_CHANNEL_ID: "" },
         });
 
-        const stored = kv.writes["events:v2"] as {
-            messageIds?: Record<string, string>;
-            messageIdsChannelId?: string;
-        };
-        expect(stored.messageIds).toEqual({ "old-1": "msg-old-1" });
-        expect(stored.messageIdsChannelId).toBe("1577180088313839707");
-        expect(putOptions).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
+        expect(res.status).toBe(201);
+        expect(db.eventRows.has("evt-1")).toBe(false);
+        expect(db.writes).toHaveLength(0);
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("event create: store write skipped"));
+        logSpy.mockRestore();
+    });
+
+    it("skips the store write when EVENTS_DB is unbound, and still returns 201", async () => {
+        const token = await officerToken();
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
+        const { res } = await call("/manage/events", "POST", { body: validBody, token, db: null });
+
+        expect(res.status).toBe(201);
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("event create: store write skipped"));
+        logSpy.mockRestore();
     });
 
     it("400s an invalid payload without calling Discord", async () => {
@@ -792,16 +818,17 @@ describe("POST /manage/events -- creation", () => {
         expect(res.status).toBe(502);
     });
 
-    it("does not fail the request when the warm KV write fails", async () => {
+    it("does not fail the request when the D1 write fails, and logs it", async () => {
         const token = await officerToken();
+        const db = makeDb();
+        db.failWhen = (_sql, _params, isWrite) => isWrite;
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
         stubDiscord([{ match: "/scheduled-events", reply: { status: 200, body: discordCreatedEvent() } }]);
-        const kv = makeKv();
-        kv.put = async () => {
-            throw new Error("KV write rejected");
-        };
-        const { res } = await call("/manage/events", "POST", { body: validBody, token, kv });
-        // The event exists in Discord; the next poll picks it up.
+        const { res } = await call("/manage/events", "POST", { body: validBody, token, db });
+        // The event exists in Discord; the next reconcile repairs the store.
         expect(res.status).toBe(201);
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("event create: store write failed:"));
+        errorSpy.mockRestore();
     });
 });
 
@@ -885,26 +912,6 @@ describe("DELETE /manage/events/{id} -- authorization", () => {
 describe("DELETE /manage/events/{id} -- deletion", () => {
     const EVENT_ID = "1340000000000000001";
 
-    /** An archived event, in the shape the read path stores. */
-    function archived(id: string) {
-        return {
-            id,
-            name: `Event ${id}`,
-            start: "2026-11-05T19:00:00.000Z",
-            end: null,
-            status: "scheduled",
-            description: null,
-            location: null,
-            userCount: null,
-            isRecurring: false,
-            image: null,
-            recurrenceRule: null,
-            cancelledDates: [],
-            channelId: PUBLIC_CHANNEL,
-            audience: "public",
-        };
-    }
-
     it("deletes with the bot token and returns the id", async () => {
         const token = await officerToken();
         const calls = stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
@@ -923,51 +930,99 @@ describe("DELETE /manage/events/{id} -- deletion", () => {
         expect(del?.headers.get("X-Audit-Log-Reason")).toBeTruthy();
     });
 
-    it("drops the event from the archive so the calendar stops showing it", async () => {
+    it("removes the row from D1 so a later read and refresh do not resurrect it", async () => {
         const token = await officerToken();
-        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
-        const kv = makeKv({
-            "events:v2": { fetchedAt: Date.now(), events: [archived(EVENT_ID), archived("1340000000000000002")] },
+        const otherId = "1340000000000000002";
+        const db = makeDb({
+            fetchedAt: Date.now() - 600_000,
+            events: [storedEvent(EVENT_ID), storedEvent(otherId)],
         });
-        await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, kv });
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
+        const { res } = await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, db });
+        expect(res.status).toBe(200);
+        expect(db.eventRows.has(EVENT_ID)).toBe(false);
+        expect(db.eventRows.has(otherId)).toBe(true);
 
-        const stored = kv.writes["events:v2"] as { events: { id: string }[] };
-        expect(stored.events.map((e) => e.id)).toEqual(["1340000000000000002"]);
+        // A stale refresh against Discord (which no longer lists the event)
+        // must not bring it back.
+        stubDiscord([
+            { match: "/scheduled-events", reply: { status: 200, body: [] } },
+            { match: "/audit-logs", reply: { status: 200, body: { audit_log_entries: [] } } },
+        ]);
+        const read = await call("/events", "GET", { db });
+        expect(read.res.status).toBe(200);
+        const body = (await read.res.json()) as { id: string }[];
+        expect(body.map((e) => e.id)).not.toContain(EVENT_ID);
+        expect(db.eventRows.has(EVENT_ID)).toBe(false);
     });
 
-    it("keeps the archive's fetchedAt so freshness is not silently extended", async () => {
-        // Deleting a row does not make the rest of the archive newer; bumping
-        // the timestamp would delay the refresh that would reveal any OTHER
-        // change made in Discord.
+    it("keeps store_state.fetched_at so freshness is not silently extended", async () => {
+        // Deleting a row does not make the store newer; bumping the timestamp
+        // would delay the refresh that would reveal any OTHER change made in
+        // Discord.
         const token = await officerToken();
-        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
         const fetchedAt = Date.now() - 60_000;
-        const kv = makeKv({ "events:v2": { fetchedAt, events: [archived(EVENT_ID)] } });
-        await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, kv });
+        const db = makeDb({ fetchedAt, events: [storedEvent(EVENT_ID)] });
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
+        await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, db });
 
-        expect((kv.writes["events:v2"] as { fetchedAt: number }).fetchedAt).toBe(fetchedAt);
+        expect(db.stateRow.fetched_at).toBe(fetchedAt);
+        expect(db.writes.filter((w) => w.kind === "upsert-state")).toHaveLength(0);
     });
 
-    it("leaves a COLD cache untouched", async () => {
-        // Nothing archived means nothing to correct, and writing an empty
-        // archive would mark it fresh and hide every other event for a TTL.
+    it("leaves the store unchanged when the id is not present", async () => {
+        // An event deleted in the Discord client, or one the store never saw.
         const token = await officerToken();
+        const otherId = "1340000000000000002";
+        const db = makeDb({ fetchedAt: Date.now(), events: [storedEvent(otherId)] });
         stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
-        const kv = makeKv();
-        const { res } = await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, kv });
+        const { res } = await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, db });
 
         expect(res.status).toBe(200);
-        expect(kv.writes["events:v2"]).toBeUndefined();
+        expect(Array.from(db.eventRows.keys())).toEqual([otherId]);
     });
 
-    it("skips the write when the id is not in the archive", async () => {
-        // An event deleted in the Discord client, or one the archive never saw.
+    it("skips the store write when the store is not seeded, and still returns 200", async () => {
         const token = await officerToken();
+        const db = makeDb({ seeded: false, events: [storedEvent(EVENT_ID)] });
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
         stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now(), events: [archived("1340000000000000002")] } });
-        await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, kv });
+        const { res } = await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, db });
 
-        expect(kv.writes["events:v2"]).toBeUndefined();
+        expect(res.status).toBe(200);
+        expect(db.eventRows.has(EVENT_ID)).toBe(true);
+        expect(db.writes).toHaveLength(0);
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("event delete: store write skipped"));
+        logSpy.mockRestore();
+    });
+
+    it("skips the store write when the audience config is invalid, and still returns 200", async () => {
+        const token = await officerToken();
+        const db = makeDb({ events: [storedEvent(EVENT_ID)] });
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
+        const { res } = await call(`/manage/events/${EVENT_ID}`, "DELETE", {
+            token,
+            db,
+            env: { OFFICERS_CHANNEL_ID: "" },
+        });
+
+        expect(res.status).toBe(200);
+        expect(db.eventRows.has(EVENT_ID)).toBe(true);
+        expect(db.writes).toHaveLength(0);
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("event delete: store write skipped"));
+        logSpy.mockRestore();
+    });
+
+    it("skips the store write when EVENTS_DB is unbound, and still returns 200", async () => {
+        const token = await officerToken();
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
+        const { res } = await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, db: null });
+
+        expect(res.status).toBe(200);
+        expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("event delete: store write skipped"));
+        logSpy.mockRestore();
     });
 
     it("404s when Discord says the event is already gone", async () => {
@@ -1005,48 +1060,16 @@ describe("DELETE /manage/events/{id} -- deletion", () => {
         expect((await call(`/manage/events/${EVENT_ID}`, "DELETE", { token })).res.status).toBe(502);
     });
 
-    it("preserves messageIds and messageIdsChannelId across delete and honors RETENTION_DAYS", async () => {
+    it("does not fail the request when the D1 delete fails, and logs it", async () => {
         const token = await officerToken();
+        const db = makeDb({ events: [storedEvent(EVENT_ID)] });
+        db.failWhen = (_sql, _params, isWrite) => isWrite;
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
         stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
-        let putOptions: unknown;
-        const baseKv = makeKv({
-            "events:v2": {
-                fetchedAt: Date.now(),
-                events: [archived(EVENT_ID), archived("1340000000000000002")],
-                messageIds: { [EVENT_ID]: "msg-del", "1340000000000000002": "msg-keep" },
-                messageIdsChannelId: "1577180088313839707",
-            },
-        });
-        const kv = {
-            ...baseKv,
-            async put(key: string, value: string, options?: unknown) {
-                putOptions = options;
-                return baseKv.put(key, value);
-            },
-        };
-        await call(`/manage/events/${EVENT_ID}`, "DELETE", {
-            token,
-            kv,
-            env: { RETENTION_DAYS: "30" },
-        });
-
-        const stored = kv.writes["events:v2"] as {
-            messageIds?: Record<string, string>;
-            messageIdsChannelId?: string;
-        };
-        expect(stored.messageIds).toEqual({ [EVENT_ID]: "msg-del", "1340000000000000002": "msg-keep" });
-        expect(stored.messageIdsChannelId).toBe("1577180088313839707");
-        expect(putOptions).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
-    });
-
-    it("does not fail the request when the archive write fails", async () => {
-        const token = await officerToken();
-        stubDiscord([{ match: "/scheduled-events", reply: { status: 204, body: null } }]);
-        const kv = makeKv({ "events:v2": { fetchedAt: Date.now(), events: [archived(EVENT_ID)] } });
-        kv.put = async () => {
-            throw new Error("KV write rejected");
-        };
-        // The event IS deleted in Discord; the next refresh reconciles.
-        expect((await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, kv })).res.status).toBe(200);
+        // The event IS deleted in Discord; the audit log lets the next reconcile repair the store.
+        const { res } = await call(`/manage/events/${EVENT_ID}`, "DELETE", { token, db });
+        expect(res.status).toBe(200);
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("event delete: store write failed:"));
+        errorSpy.mockRestore();
     });
 });

@@ -3,9 +3,9 @@
  * `/manage/session`, `/manage/events`, `/manage/events/:id`).
  */
 
-import { type EventsCacheEntry, mergeArchive, parseCacheEntry } from "../archive";
-import { audienceConfigFromEnv } from "../audience";
+import { type AudienceConfig, audienceConfigFromEnv, audienceIsConfigured } from "../audience";
 import { validateCreateEvent } from "../eventCreate";
+import { deleteEvent, type EventDb, loadStoreState, upsertEvent } from "../eventStore";
 import { type DiscordGuildScheduledEvent, normalizeEvents } from "../events";
 import {
     buildAuthorizeUrl,
@@ -28,12 +28,8 @@ import {
     discordGetAsUser,
     discordPostAsBot,
     type Env,
-    EVENTS_KV_KEY,
-    kvPutOptions,
     managementError,
     managementJson,
-    parseRetentionMs,
-    parseTtlSeconds,
     WORKER_USER_AGENT,
 } from "./shared";
 
@@ -235,6 +231,45 @@ export async function handleGetSession(env: Env, request: Request): Promise<Resp
     );
 }
 
+/**
+ * Persist a manage-route mutation to the D1 event store after Discord has
+ * already accepted it.
+ *
+ * Writes are skipped while `EVENTS_DB` is unbound, the audience config is
+ * invalid, or the store is unseeded (safety rules 2 and 3: an unseeded store
+ * must not become authoritative, and an invalid audience config would
+ * permanently mislabel officer events). A D1 error is caught and logged so the
+ * Discord operation's success response is never changed; the next reconcile
+ * repairs the store.
+ */
+async function persistManageWrite(
+    label: "event create" | "event delete",
+    env: Env,
+    config: AudienceConfig,
+    write: (db: EventDb) => Promise<void>,
+): Promise<void> {
+    if (!env.EVENTS_DB) {
+        console.log(`${label}: store write skipped (EVENTS_DB is not bound)`);
+        return;
+    }
+    if (!audienceIsConfigured(config)) {
+        console.log(`${label}: store write skipped (no officer channel configured)`);
+        return;
+    }
+    const db = env.EVENTS_DB;
+    try {
+        const state = await loadStoreState(db);
+        if (!state.seeded) {
+            console.log(`${label}: store write skipped (event store has not been seeded)`);
+            return;
+        }
+        await write(db);
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : "unknown error";
+        console.error(`${label}: store write failed: ${msg}`);
+    }
+}
+
 /** `POST /manage/events` -- create a guild scheduled event. */
 export async function handleCreateEvent(env: Env, ctx: ExecutionContext, request: Request): Promise<Response> {
     const auth = await verifySession(env.SESSION_SECRET, bearerToken(request.headers.get("Authorization")));
@@ -267,31 +302,12 @@ export async function handleCreateEvent(env: Env, ctx: ExecutionContext, request
     const normalized = normalizeEvents([created.data as DiscordGuildScheduledEvent], { audienceConfig: config })[0];
 
     if (normalized) {
+        const createdEvent = normalized;
         ctx.waitUntil(
-            (async () => {
-                const cached = await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" });
-                const entry = parseCacheEntry(cached);
-                if (entry === null) return;
-                const now = new Date();
-                const retentionMs = parseRetentionMs(env);
-                const events = mergeArchive(entry.events, [normalized], now, retentionMs);
-                const nextEntry: EventsCacheEntry = {
-                    fetchedAt: now.getTime(),
-                    events,
-                    ...(entry.messageIds !== undefined ? { messageIds: entry.messageIds } : {}),
-                    ...(entry.messageIdsChannelId !== undefined
-                        ? { messageIdsChannelId: entry.messageIdsChannelId }
-                        : {}),
-                };
-                await env.EVENTS_KV.put(
-                    EVENTS_KV_KEY,
-                    JSON.stringify(nextEntry),
-                    kvPutOptions(retentionMs, parseTtlSeconds(env)),
-                );
-            })().catch(() => {
-                // Next poll reconciles.
-            }),
+            persistManageWrite("event create", env, config, (db) => upsertEvent(db, createdEvent, new Date())),
         );
+    } else {
+        console.log("event create: store write skipped (no normalized event)");
     }
 
     return managementJson(
@@ -323,28 +339,8 @@ export async function handleDeleteEvent(
         return managementError(env, status, deleted.detail);
     }
 
-    ctx.waitUntil(
-        (async () => {
-            const cached = await env.EVENTS_KV.get(EVENTS_KV_KEY, { type: "json" });
-            const entry = parseCacheEntry(cached);
-            if (entry === null) return;
-            const remaining = entry.events.filter((e) => e.id !== eventId);
-            if (remaining.length === entry.events.length) return;
-            const nextEntry: EventsCacheEntry = {
-                fetchedAt: entry.fetchedAt,
-                events: remaining,
-                ...(entry.messageIds !== undefined ? { messageIds: entry.messageIds } : {}),
-                ...(entry.messageIdsChannelId !== undefined ? { messageIdsChannelId: entry.messageIdsChannelId } : {}),
-            };
-            await env.EVENTS_KV.put(
-                EVENTS_KV_KEY,
-                JSON.stringify(nextEntry),
-                kvPutOptions(parseRetentionMs(env), parseTtlSeconds(env)),
-            );
-        })().catch(() => {
-            // Next refresh reconciles.
-        }),
-    );
+    const config = audienceConfigFromEnv(env);
+    ctx.waitUntil(persistManageWrite("event delete", env, config, (db) => deleteEvent(db, eventId, new Date())));
 
     return managementJson({ deleted: eventId }, { status: 200 }, env);
 }
