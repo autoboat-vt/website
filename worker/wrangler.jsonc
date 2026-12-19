@@ -43,28 +43,17 @@
         // a lockdown-off switch; a "*" mixed into a longer list fails closed.
         "ALLOWED_ORIGIN": "https://autoboat.aoe.vt.edu, https://www.autoboat.aoe.vt.edu",
 
-        // How long to cache the Discord events payload in KV, in seconds.
+        // How long a fetched Discord events payload stays fresh, in seconds.
         //
-        // WARNING: This value is budgeted against the Workers KV FREE TIER, which
-        // allows 1,000 WRITES/day (reads are 100,000, nowhere near the limit).
-        // Every cache miss writes the events key, so the miss rate -- not the
-        // request rate -- is what burns the budget:
+        // Still governs the Discord refetch cadence, the public `Cache-Control`
+        // max-age, and the `.ics` REFRESH-INTERVAL / X-PUBLISHED-TTL. Freshness
+        // lives in the D1 event store's `store_state.fetched_at`; a fresh read
+        // makes zero Discord calls and zero D1 writes.
         //
-        //     misses/day = 86400 / TTL        writes/day = misses/day * writes per miss
-        //     TTL  60s -> 1440 misses -> 1440 writes   OVER the 1,000 limit
-        //     TTL 120s ->  720 misses ->  720 writes   ok (thin margin)
-        //     TTL 180s ->  480 misses ->  480 writes   ok (this config)
-        //     TTL 300s ->  288 misses ->  288 writes   ok (comfortable)
-        //
-        // 180s (3 minutes) is a deliberate refresh-vs-budget trade: it keeps
-        // roughly 2x headroom for retries and deploys while refreshing twice as
-        // often as 300s. Lowering it further cuts that headroom fast -- do the
-        // arithmetic above before you do.
-        //
-        // WARNING: A too-short TTL does NOT degrade gracefully. If the write fails,
-        // the entry never lands, so every following request is also a miss and
-        // keeps trying to write -- the calendar goes empty and stays empty until
-        // 00:00 UTC. Keep this at >= 180 unless the account moves to Workers Paid.
+        // WARNING: Keep this at >= 180. A too-short TTL turns every read into a
+        // miss and hammers Discord's scheduled-events endpoint, which is
+        // rate-limited aggressively. 180s (3 minutes) refreshes twice as often
+        // as 300s while leaving headroom for retries and deploys.
         //
         // Also advertised to calendar clients as REFRESH-INTERVAL /
         // X-PUBLISHED-TTL, so changing it changes how often subscribed
@@ -72,20 +61,17 @@
         // EVENTS_POLL_INTERVAL_MS in sync (it is only a READ-side concern now).
         "CACHE_TTL_SECONDS": "180",
 
-        // OPTIONAL age-based pruning for the event archive, in days. LEFT UNSET
+        // OPTIONAL age-based pruning for the event store, in days. LEFT UNSET
         // ON PURPOSE: the team asked to keep EVERY event, so the default is
-        // unbounded retention and the KV key is written with no expiry.
+        // unbounded retention.
         //
         // Discord's scheduled-events endpoint returns only SCHEDULED/ACTIVE
         // events, so an event disappears from the API the moment it completes
         // or is cancelled. The Worker archives what it has already seen and
         // keeps serving it -- forever, unless a value is set here.
         //
-        // Setting this re-enables pruning older than N days. It does NOT affect
-        // the KV write budget above: the miss rate is set by
-        // CACHE_TTL_SECONDS alone, and a miss still costs exactly one write.
-        // Total history is bounded regardless by MAX_ARCHIVED_EVENTS in
-        // worker/src/archive.ts.
+        // Setting this re-enables pruning older than N days. Total history is
+        // bounded regardless by MAX_ARCHIVED_EVENTS in worker/src/archive.ts.
         //
         // "RETENTION_DAYS": "365",
         // Display name subscribers see in Google/Apple/Outlook Calendar for
@@ -107,25 +93,6 @@
         // DEFAULT_OFFICERS_CHANNEL_ID in worker/src/audience.ts.
         // Verify with `curl <worker-url>/audiences`.
         "OFFICERS_CHANNEL_ID": "1550594891766308997",
-
-        // Officer-only TEXT channel that holds the durable event archive.
-        //
-        // This channel is the AUTHORITY for the event history; KV is a cache in
-        // front of it. One message per event, with a readable YAML block and a
-        // JSON record (see worker/src/archiveChannel.ts). A cron reconciles it
-        // with Discord every 15 minutes.
-        //
-        // WARNING: It holds BOTH public and officer events, which is safe only
-        // because the channel itself is officer-only. Never point this at a
-        // channel @everyone can read -- officer events are archived here
-        // alongside the public ones.
-        //
-        // WARNING: Leave this unset (or blank) until the channel exists AND the
-        // bot can read/write it. Enabling it without seeding does nothing
-        // (the channel is inert until seeded), but the seed needs the bot to
-        // have READ_MESSAGE_HISTORY + SEND_MESSAGES + MANAGE_MESSAGES on it.
-        // Verify with: curl <worker-url>/archive/health
-        "ARCHIVE_CHANNEL_ID": "1577180088313839707",
 
         // Discord application OAuth2 client id, for the "add event" login.
         // PUBLIC -- it appears in the authorize URL the browser visits. Find it
@@ -192,31 +159,26 @@
     // MANIFEST_TTL_SECONDS in src/gallerySync.ts, so the cron and a page-driven
     // refresh do not disagree about what "stale" means.
     //
-    // WARNING: Each run costs ONE KV write, so 5 minutes is 288 writes/day.
-    // Combined with the events cache (~480/day at a 180s TTL) that is still
-    // well inside the free tier's 1,000 writes/day -- but the two budgets share
-    // the same limit, so do not tighten either without redoing that arithmetic.
-    // A run with nothing new still writes the manifest (to record `syncedAt`),
-    // which is what keeps the cost predictable rather than bursty.
+    // WARNING: Each run costs ONE KV write, so 5 minutes is 288 writes/day. That
+    // is well inside the free tier's 1,000 writes/day, but do not tighten it
+    // without redoing that arithmetic. A run with nothing new still writes the
+    // manifest (to record `syncedAt`), which is what keeps the cost predictable
+    // rather than bursty.
     "triggers": {
         "crons": [
             "*/5 * * * *",
-            // Event archive reconcile, every 15 minutes.
+            // Event store reconcile, every 15 minutes.
             //
-            // WHY: the archive channel is the authoritative record, and without a
-            // cron it would only be reconciled when someone visited the calendar.
-            // A quiet week would leave the record stale, which is the opposite of
-            // what a durable archive is for.
+            // WHY: without a cron the D1 event store would only be reconciled when
+            // someone visited the calendar. A quiet week would leave the record
+            // stale, which is the opposite of what a durable history is for.
             //
             // WARNING: This runs the SAME `scheduled` handler as the gallery job. Both
             // jobs are guarded independently (see the handler), so a deployment
             // with Drive unconfigured still reconciles events.
             //
-            // WARNING: Cost is one KV write of the events key plus one of
-            // `archive:status:v1` per run -- ~192/day. Combined with the gallery's
-            // 288 and the events cache's ~480 (at a 180s TTL), that is ~960 of the
-            // free tier's 1,000 writes/day. Do NOT tighten any of the three
-            // intervals without redoing that arithmetic; see CACHE_TTL_SECONDS.
+            // This job no longer writes KV; it writes D1 store state and changed
+            // event rows (see worker/src/eventStoreSync.ts).
             "*/15 * * * *"
         ]
     },
@@ -248,11 +210,44 @@
     "placement": {
         "mode": "smart"
     },
-    // KV namespace for the events cache. Create the real IDs with:
+    // D1 database holding the authoritative event store: events, store_state,
+    // and pending_vanished. Create the real database with:
+    //     npx wrangler d1 create autoboat-events
+    // then paste the id it prints into `database_id` below and apply the
+    // migrations under ./migrations:
+    //     npx wrangler d1 migrations apply autoboat-events --local
+    //     npx wrangler d1 migrations apply autoboat-events --remote
+    //
+    // WARNING: `REPLACE_ME_D1_DATABASE_ID` intentionally fails `wrangler deploy`
+    // (Cloudflare rejects it as an invalid database id) rather than silently
+    // binding a real database. Replace it before deploying. Local dev uses the
+    // local persisted D1; `preview_database_id` is omitted until a separate
+    // preview database exists.
+    //
+    // WARNING: The binding name MUST be `EVENTS_DB`, because the Worker reads
+    // `env.EVENTS_DB`. A rename here is a rename there, and
+    // src/test/worker/galleryConfig.test.ts and
+    // src/test/worker/eventStoreConfig.test.ts fail if the two drift.
+    "d1_databases": [
+        {
+            "binding": "EVENTS_DB",
+            "database_name": "autoboat-events",
+            "database_id": "REPLACE_ME_D1_DATABASE_ID",
+            "migrations_dir": "migrations",
+            "remote": true
+        }
+    ],
+    // KV namespace bound for gallery keys only (manifest, hidden list, order).
+    //
+    // Create the real IDs with:
     //     wrangler kv namespace create EVENTS_KV
     //     wrangler kv namespace create EVENTS_KV --preview
     // and paste the output ids below. The placeholder values intentionally
     // will NOT deploy; replace them before running `wrangler deploy`.
+    //
+    // The legacy `events:v2` key is read only by the one-time seed and can be
+    // deleted after the D1 store is verified; normal event routes no longer
+    // read or write EVENTS_KV.
     "kv_namespaces": [
         {
             "binding": "EVENTS_KV",

@@ -77,6 +77,20 @@ export interface Env {
      * ones.
      */
     ARCHIVE_CHANNEL_ID?: string;
+    /**
+     * D1 database holding the authoritative event store (`events`,
+     * `store_state`, `pending_vanished`). Schema lives in worker/migrations.
+     *
+     * WARNING: The binding name MUST be `EVENTS_DB` to match worker/wrangler.jsonc;
+     * src/test/worker/galleryConfig.test.ts and
+     * src/test/worker/eventStoreConfig.test.ts fail if the two drift.
+     */
+    EVENTS_DB: D1Database;
+    /**
+     * KV namespace bound for gallery keys only (manifest, hidden list, order).
+     * The legacy `events:v2` key is read only by the one-time seed and is not
+     * read or written by normal event routes after cutover.
+     */
     EVENTS_KV: KVNamespace;
     /**
      * Discord application OAuth2 client id. Public (it appears in the

@@ -45,7 +45,8 @@ function bindingsInBlock(blockName: string): string[] {
 }
 
 /**
- * Binding-shaped identifiers the Worker reads off `env` (`*_BUCKET`, `*_KV`).
+ * Binding-shaped identifiers the Worker reads off `env` (`*_BUCKET`, `*_KV`,
+ * `*_DB`).
  *
  * Deliberately narrower than "every `env.X`": vars and secrets (CACHE_TTL,
  * SESSION_SECRET, GOOGLE_PRIVATE_KEY, ...) are NOT bindings and legitimately
@@ -54,7 +55,7 @@ function bindingsInBlock(blockName: string): string[] {
  */
 function readBindingSuffixIdentifiers(source: string): Set<string> {
     const names = new Set<string>();
-    for (const match of source.matchAll(/\benv\.([A-Z][A-Z0-9_]*(?:_BUCKET|_KV))\b/g)) {
+    for (const match of source.matchAll(/\benv\.([A-Z][A-Z0-9_]*(?:_BUCKET|_KV|_DB))\b/g)) {
         if (match[1]) names.add(match[1]);
     }
     return names;
@@ -95,7 +96,7 @@ describe("worker binding configuration", () => {
         expect(bindingsInBlock("kv_namespaces")).toContain("EVENTS_KV");
     });
 
-    it("declares every bucket/KV binding the Worker reads off env", () => {
+    it("declares every bucket/KV/D1 binding the Worker reads off env", () => {
         const declared = declaredBindings();
         const used = new Set<string>();
         for (const file of collectTypeScriptFiles(resolve(WORKER_DIR, "src"))) {
