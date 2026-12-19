@@ -21,7 +21,7 @@ import {
     mergeArchive,
     parseCacheEntry,
 } from "../../../worker/src/archive";
-import { confirmedVanished, nextMissingSince } from "../../../worker/src/archiveSync";
+import { confirmedVanished, nextMissingSince } from "../../../worker/src/eventStoreSync";
 import type { CalendarEvent } from "../../../worker/src/events";
 
 /** A minimal `CalendarEvent`; only the fields the merge reads are meaningful. */
