@@ -56,9 +56,13 @@ describe("D1 event store config", () => {
         expect(eventsDb?.remote).toBe(true);
     });
 
-    it("uses a clearly marked placeholder database id", () => {
-        expect(eventsDb?.database_id).toBe("REPLACE_ME_D1_DATABASE_ID");
-        expect(eventsDb?.database_id).toContain("REPLACE_ME");
+    it("uses a real D1 database id (not an unreplaced placeholder)", () => {
+        const id = eventsDb?.database_id ?? "";
+        // The placeholder REPLACE_ME_D1_DATABASE_ID fails `wrangler deploy`
+        // (Cloudflare rejects it as an invalid id) rather than silently binding
+        // a real database. The committed id is the created autoboat-events DB.
+        expect(id).not.toContain("REPLACE_ME");
+        expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
         // Omitted until a separate preview database exists.
         expect(eventsDb?.preview_database_id).toBeUndefined();
     });

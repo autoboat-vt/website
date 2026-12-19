@@ -211,28 +211,24 @@
         "mode": "smart"
     },
     // D1 database holding the authoritative event store: events, store_state,
-    // and pending_vanished. Create the real database with:
+    // and pending_vanished. Created in the Autoboat at Virginia Tech account
+    // with:
     //     npx wrangler d1 create autoboat-events
-    // then paste the id it prints into `database_id` below and apply the
-    // migrations under ./migrations:
+    // and its migrations applied with:
     //     npx wrangler d1 migrations apply autoboat-events --local
     //     npx wrangler d1 migrations apply autoboat-events --remote
-    //
-    // WARNING: `REPLACE_ME_D1_DATABASE_ID` intentionally fails `wrangler deploy`
-    // (Cloudflare rejects it as an invalid database id) rather than silently
-    // binding a real database. Replace it before deploying. Local dev uses the
-    // local persisted D1; `preview_database_id` is omitted until a separate
-    // preview database exists.
     //
     // WARNING: The binding name MUST be `EVENTS_DB`, because the Worker reads
     // `env.EVENTS_DB`. A rename here is a rename there, and
     // src/test/worker/galleryConfig.test.ts and
     // src/test/worker/eventStoreConfig.test.ts fail if the two drift.
+    // Local dev uses the local persisted D1; `preview_database_id` is omitted
+    // until a separate preview database exists.
     "d1_databases": [
         {
             "binding": "EVENTS_DB",
             "database_name": "autoboat-events",
-            "database_id": "REPLACE_ME_D1_DATABASE_ID",
+            "database_id": "8145823f-2288-4aad-92ee-c627181f2ee0",
             "migrations_dir": "migrations",
             "remote": true
         }
