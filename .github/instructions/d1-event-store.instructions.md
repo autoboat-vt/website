@@ -163,9 +163,9 @@ npx wrangler rollback <previous-version-id> --message "rollback D1 event store"
 
 ## Known follow-ups (non-blocking, from QA / critic / security)
 
-1. `*/5` gallery cron guard and absent-cron dispatch are verified by inspection
-   only (the `*/15` path is covered in `eventStoreSafety.test.ts`). Consider
-   porting the two assertions.
+1. Cron dispatch guards (gallery-only `*/5`, reconcile-only `2-59/5`, absent
+   cron runs both) are covered in `eventStoreSafety.test.ts` (added when the
+   reconcile cadence moved to 5 minutes).
 2. After a confirming reconcile drops a vanished event, one stale
    `pending_vanished` row is re-inserted for that run because `nextMissingSince`
    is computed from the pre-merge event list; the next reconcile clears it. No

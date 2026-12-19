@@ -442,10 +442,10 @@ export async function discordDeleteAsBot(
     }
 }
 
-/** Cache TTL in seconds -- how often Discord is refetched. */
+/** Cache TTL in seconds -- how often Discord is refetched (`60` shipped). */
 export function parseTtlSeconds(env: Env): number {
     const n = Number.parseInt(env.CACHE_TTL_SECONDS, 10);
-    return Number.isFinite(n) && n > 0 ? n : 180;
+    return Number.isFinite(n) && n > 0 ? n : 60;
 }
 
 /**

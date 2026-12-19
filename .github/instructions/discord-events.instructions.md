@@ -1,6 +1,6 @@
 ---
 
-description: "Use when working on the Cloudflare Worker in worker/ that serves Discord guild scheduled events: the /events, /officers/*, /calendar.ics and /audiences routes, the D1 event store (EVENTS_DB binding, events/store_state/pending_vanished tables in worker/migrations, seeded flag, refreshEventStore/reconcileEventStore, */15 cron reconcile, events:seed/events:status script, the three safety rules, two deletion signals), gallery-only KV, audience gating by Discord channel, wrangler.jsonc vars and secrets, the ?channels= query, .ics serialization, rrule conversion, the in-description cancellation convention, and officer event creation/deletion over Discord OAuth. The month grid, modal, map, subteam picker and client-side expansion live in calendar.instructions.md."
+description: "Use when working on the Cloudflare Worker in worker/ that serves Discord guild scheduled events: the /events, /officers/*, /calendar.ics and /audiences routes, the D1 event store (EVENTS_DB binding, events/store_state/pending_vanished tables in worker/migrations, seeded flag, refreshEventStore/reconcileEventStore, 2-59/5 cron reconcile, events:seed/events:status script, the three safety rules, two deletion signals), gallery-only KV, audience gating by Discord channel, wrangler.jsonc vars and secrets, the ?channels= query, .ics serialization, rrule conversion, the in-description cancellation convention, and officer event creation/deletion over Discord OAuth. The month grid, modal, map, subteam picker and client-side expansion live in calendar.instructions.md."
 applyTo: "worker/**, src/test/worker/**, src/components/EventCreator.tsx, src/lib/eventManage.ts, src/test/components/EventCreator.test.tsx"
 ---
 
@@ -40,7 +40,7 @@ Discord API
 (separately, for diagnostics only, never cached)
     GET /audiences  -> GET .../guilds/<id>/channels
 
-(cron, */15 * * * * -- reconcileEventStore)
+(cron, 2-59/5 * * * * -- reconcileEventStore)
     D1 events -> GET scheduled-events + audit-logs (paged from audit_watermark)
     -> confirmed-vanished two-read rule, merge, write diff + store_state
 ```
@@ -84,8 +84,8 @@ which is what the website consumes. The Worker owns:
 - D1 event store. `EVENTS_DB` (database `autoboat-events`) holds the full event
   set for all audiences in the `events` table, plus the singleton `store_state`
   row and `pending_vanished`. Freshness is
-  `now - store_state.fetched_at < CACHE_TTL_SECONDS` (**180 s** in
-  `wrangler.jsonc`, `parseTtlSeconds` fallback 180 s). A fresh read is ONE batch
+  `now - store_state.fetched_at < CACHE_TTL_SECONDS` (**60 s** in
+  `wrangler.jsonc`, `parseTtlSeconds` fallback 60 s). A fresh read is ONE batch
   of three SELECTs with **zero Discord calls and zero D1 writes**; a stale read
   fetches Discord, merges (`mergeArchive`), and persists only the diff through
   `ctx.waitUntil` (`persistRefresh`), so the response isn't blocked on the write.
@@ -247,13 +247,13 @@ Two budgets matter:
    `events`, `pending_vanished`) with zero writes and zero Discord calls; a stale
    read fetches Discord, merges, and writes the diff once via `ctx.waitUntil`
    (`applyEventDiff`: event chunks of at most `EVENT_WRITE_CHUNK = 500`
-   statements plus a final state-row batch). The `*/15` cron runs
+   statements plus a final state-row batch). The `2-59/5` cron runs
    `reconcileEventStore` once per run. `CACHE_TTL_SECONDS` still governs the
    Discord refetch cadence, the `Cache-Control` max-age, and the `.ics`
-   `REFRESH-INTERVAL`/`X-PUBLISHED-TTL`, and stays **>= 180** (pinned by
-   `routes.test.ts`, which reads the value off `wrangler.jsonc`): a too-short
-   TTL turns every read into a miss and hammers Discord's rate-limited
-   scheduled-events endpoint. Freshness lives in `store_state.fetched_at`.
+   `REFRESH-INTERVAL`/`X-PUBLISHED-TTL`, and is **60** in production (pinned by
+   `routes.test.ts`, which reads the value off `wrangler.jsonc`). Do not lower
+   it below 60: a too-short TTL turns every read into a miss and hammers
+   Discord's rate-limited scheduled-events endpoint. Freshness lives in `store_state.fetched_at`.
 2. **KV (gallery only).** The account is on the Workers KV **FREE** tier:
    **1,000 writes/day** (reads are 100,000). The gallery cron (`*/5`) writes
    the manifest once per run (~288/day), and officer hide/order writes are rare.
@@ -913,7 +913,9 @@ writing while the audience config is invalid.
 - WARNING: **Signal 2 requires two independent observations and runs only in the
   cron.** `confirmedVanished` / `nextMissingSince` (in `eventStoreSync.ts`)
   record an absence in `pending_vanished` the first time it is seen and only
-  drop the event after `VANISH_CONFIRM_MS` (10 min, two cron runs). A
+  drop the event after `VANISH_CONFIRM_MS` (10 min; with the 5-minute cron that
+  is two whole cron intervals, i.e. the third read after the absence is first
+  seen). A
   reappearing event is forgotten immediately. It never runs on the read path
   (`refreshEventStore` passes no vanished set and leaves pending rows untouched),
   and `pending_vanished` is reported by `events:status`.
@@ -951,9 +953,9 @@ a past event, which is what it would look like anyway.
   handlers catch and return 502 `{"error":"discord upstream unavailable"}` with
   `Cache-Control: no-store`, logging the message only
   (`event store unavailable: ...`).
-- `reconcileEventStore(env, now)` is the `*/15 * * * *` cron in `index.ts`
-  `scheduled` (the `*/5` gallery cron is untouched and both jobs are guarded
-  independently). It skips with a fixed reason when `EVENTS_DB` is unbound, the
+- `reconcileEventStore(env, now)` is the `2-59/5 * * * *` cron in `index.ts`
+  `scheduled` (offset 2 minutes from the `*/5` gallery cron so the two never
+  share an invocation; both jobs are guarded independently). It skips with a fixed reason when `EVENTS_DB` is unbound, the
   store is unseeded (reason names `cd worker && bun run events:seed`), or the
   audience config is invalid. It fetches Discord events, then audit deletions
   paged from `store_state.audit_watermark`; a failed Discord read records
@@ -1050,10 +1052,10 @@ public config as `vars`:
 - `OFFICERS_CHANNEL_ID` -- the one officer voice channel; see "Audience gating".
   Absent uses `DEFAULT_OFFICERS_CHANNEL_ID`; blank means "no officer channel" and
   makes the Worker serve nothing.
-- `CACHE_TTL_SECONDS` -- how long a stored event set stays fresh, `180` in
-  production config (`parseTtlSeconds` falls back to `180` for
+- `CACHE_TTL_SECONDS` -- how long a stored event set stays fresh, `60` in
+  production config (`parseTtlSeconds` falls back to `60` for
   unparseable/missing values). Freshness is checked against
-  `store_state.fetched_at`. Do NOT lower it to "refresh faster": a too-short TTL
+  `store_state.fetched_at`. Do NOT lower it below 60: a too-short TTL
   turns every read into a miss and hammers Discord's rate-limited
   scheduled-events endpoint (see "Write budget and D1 limits"). Keep the
   website's `EVENTS_POLL_INTERVAL_MS` in sync with this. Also advertised in the
@@ -1089,8 +1091,9 @@ Bindings (declared in `worker/wrangler.jsonc`):
   `gallery.instructions.md`).
 
 Cron triggers (`triggers.crons`): `*/5 * * * *` runs the gallery sync;
-`*/15 * * * *` runs `reconcileEventStore`. Both jobs are independently guarded
-in `index.ts` `scheduled`.
+`2-59/5 * * * *` (every 5 minutes, offset 2 minutes) runs `reconcileEventStore`.
+Both jobs are independently guarded in `index.ts` `scheduled`; the schedule
+strings are exported as `GALLERY_CRON` / `RECONCILE_CRON`.
 
 Secrets (never committed) go in via `wrangler secret put`:
 
@@ -1111,7 +1114,7 @@ NOTE: redeploying does NOT disturb the secrets -- Cloudflare secrets survive
   Runs against the in-memory D1 double (`d1Fake.ts`). Covers the route table,
   `X-Cache` freshness semantics, the D1 write budget (one persist sequence per
   stale miss, zero D1 writes and zero Discord calls on a fresh hit, and a test
-  that reads `CACHE_TTL_SECONDS` off `wrangler.jsonc` and fails below 180),
+  that reads `CACHE_TTL_SECONDS` off `wrangler.jsonc` and pins 60),
   CORS (`resolveAllowedOrigin` unit table plus echo/omit/Vary at the response
   level), deletion propagation to both the JSON and the `.ics` routes, and that
   the removed archive routes (`/archive/health`, `/manage/archive/seed`,

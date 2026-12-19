@@ -1019,11 +1019,13 @@ describe("D1 write budget", () => {
         }
     });
 
-    it("keeps the shipped TTL at or above the 180s floor", async () => {
+    it("keeps the shipped TTL at 60s (the agreed freshness window)", async () => {
         // Guards the actual config value, not just the code. `wrangler.jsonc` is
         // the deploy source of truth, so read it off disk: the TTL still governs
         // the Discord refetch cadence (and so D1 writes and Discord rate-limit
-        // exposure), and 180s is the accepted floor.
+        // exposure). 60s was chosen to pick up Discord edits ~3x faster than the
+        // old 180s without hammering Discord's rate-limited scheduled-events
+        // endpoint -- do not lower it below 60.
         const { readFileSync } = await import("node:fs");
         const { resolve } = await import("node:path");
         const wrangler = readFileSync(resolve(__dirname, "../../../worker/wrangler.jsonc"), "utf8");
@@ -1031,11 +1033,12 @@ describe("D1 write budget", () => {
         if (!match) throw new Error("CACHE_TTL_SECONDS not found in worker/wrangler.jsonc");
 
         const ttl = Number(match[1]);
-        expect(ttl).toBeGreaterThanOrEqual(180);
+        expect(ttl).toBe(60);
+        expect(ttl).toBeGreaterThanOrEqual(60);
     });
 
     it("still persists once per miss when the TTL var is missing or malformed", async () => {
-        // parseTtlSeconds falls back to 180s when the var is absent/unparseable.
+        // parseTtlSeconds falls back to 60s when the var is absent/unparseable.
         // A malformed value must not break freshness or skip the state stamp.
         for (const ttl of [undefined, "", "abc", "0", "-5"]) {
             const { db } = await get("/events", { env: ttl === undefined ? {} : { CACHE_TTL_SECONDS: ttl } });

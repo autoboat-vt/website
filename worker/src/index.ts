@@ -4,7 +4,7 @@
  * Route table, request dispatcher, and cron entry point. Route handlers live in
  * `worker/src/routes/*`:
  *   - `routes/shared.ts`: `Env`, CORS, response helpers, Discord REST utilities
- *   - `eventStoreSync.ts`: D1 event-store refresh and the every-15-minute reconcile cron
+ *   - `eventStoreSync.ts`: D1 event-store refresh and the every-5-minute reconcile cron
  *   - `routes/events.ts`: `/events`, `/calendar.ics`, `/officers/*`, `/audiences`
  *   - `routes/manage.ts`: `/manage/auth/*`, `/manage/session`, `/manage/events*`
  *   - `routes/gallery.ts`: `/gallery`, `/gallery/:photoId`, `/gallery/image/:fileId`, `/manage/gallery*`
@@ -100,6 +100,14 @@ const DRIVE_FILE_ID = /^[A-Za-z0-9_-]{4,128}$/;
 
 /** Discord snowflake: 15-20 decimal digits. */
 const SNOWFLAKE = /^\d{15,20}$/;
+
+/**
+ * Cron expressions from `worker/wrangler.jsonc` `triggers.crons`. The reconcile
+ * schedule is offset 2 minutes from the gallery tick so the two jobs never
+ * share one invocation; an unknown/missing `cron` value runs both.
+ */
+export const GALLERY_CRON = "*/5 * * * *";
+export const RECONCILE_CRON = "2-59/5 * * * *";
 
 /** Resolve a request path to a route, including the parameterized paths. */
 export function resolveRoute(
@@ -225,14 +233,18 @@ export default {
     },
 
     /**
-     * Cron entry point. Two independent jobs share the trigger:
-     *   1. Gallery sync (every 5 min)
-     *   2. Event store reconcile against Discord (every 15 min)
+     * Cron entry point. Two independent jobs share the trigger (both defined in
+     * `worker/wrangler.jsonc` `triggers.crons`):
+     *   1. Gallery sync (GALLERY_CRON, every 5 min)
+     *   2. Event store reconcile against Discord (RECONCILE_CRON, every 5 min
+     *      offset 2 minutes from the gallery tick so the two never collide)
+     *
+     * A missing/unknown cron value runs both jobs (local dev, ad hoc triggers).
      */
     async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
         const cron = controller?.cron;
 
-        if (cron !== "*/15 * * * *") {
+        if (cron !== RECONCILE_CRON) {
             if (missingDriveConfig(env).length > 0) {
                 console.warn("gallery sync skipped: Drive is not configured");
             } else {
@@ -255,7 +267,7 @@ export default {
             }
         }
 
-        if (cron !== "*/5 * * * *") {
+        if (cron !== GALLERY_CRON) {
             ctx.waitUntil(
                 reconcileEventStore(env, new Date())
                     .then((outcome) => {

@@ -373,7 +373,8 @@ WARNING: **The `DRIVE_FILE_ID` check must accept short ids.** It was `{10,128}` 
 
 ## Cost
 
-The cron runs every 5 minutes = 288 KV writes/day, sharing the free tier's
-1,000/day budget with the events cache (~480/day at a 180 s TTL). Both are
-comfortable but they are the same limit, so do not tighten either without redoing
-that arithmetic. The cron and `MANIFEST_TTL_SECONDS` are aligned deliberately.
+The cron runs every 5 minutes = 288 KV writes/day (the only KV consumer since
+the event store moved to D1 -- the old events cache's ~480/day are gone).
+Comfortable inside the free tier's 1,000/day budget, but do not tighten the
+cron without redoing that arithmetic. The cron and `MANIFEST_TTL_SECONDS` are
+aligned deliberately.

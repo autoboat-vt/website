@@ -52,12 +52,12 @@ cases are handled there and both are easy to "simplify" back into bugs:
 The agenda list's day filter reuses the same half-open interval deliberately, so
 the grid and the agenda can never disagree about which day an event belongs to.
 
-WARNING: `EVENTS_POLL_INTERVAL_MS` (180_000) is a READ-side knob only. It is matched
-to the Worker's `CACHE_TTL_SECONDS`; a fresh D1 store serves a poll with zero
+WARNING: `EVENTS_POLL_INTERVAL_MS` (60_000) is a READ-side knob only. It is matched
+to the Worker's `CACHE_TTL_SECONDS` (60); a fresh D1 store serves a poll with zero
 Discord calls and zero D1 writes, so shortening the poll cannot affect the
-Worker's fetch/write load. Do NOT lower the Worker's TTL to "refresh faster" --
-a shorter TTL turns every read into a miss and hammers Discord's rate-limited
-scheduled-events endpoint (see "Write budget and D1 limits" in
+Worker's fetch/write load. Do NOT lower the Worker's TTL below 60 to "refresh
+faster" -- a shorter TTL turns every read into a miss and hammers Discord's
+rate-limited scheduled-events endpoint (see "Write budget and D1 limits" in
 `discord-events.instructions.md`).
 
 Background refresh uses the same visibility-aware pattern as `LiveMap.tsx`: skip

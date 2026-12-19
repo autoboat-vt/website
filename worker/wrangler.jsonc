@@ -50,16 +50,16 @@
         // lives in the D1 event store's `store_state.fetched_at`; a fresh read
         // makes zero Discord calls and zero D1 writes.
         //
-        // WARNING: Keep this at >= 180. A too-short TTL turns every read into a
-        // miss and hammers Discord's scheduled-events endpoint, which is
-        // rate-limited aggressively. 180s (3 minutes) refreshes twice as often
-        // as 300s while leaving headroom for retries and deploys.
+        // 60s (1 minute) was chosen to pick up Discord edits ~3x faster than the
+        // old 180s. WARNING: Do not lower this further. A too-short TTL turns
+        // every read into a miss and hammers Discord's scheduled-events endpoint,
+        // which is rate-limited aggressively; `routes.test.ts` pins the floor.
         //
         // Also advertised to calendar clients as REFRESH-INTERVAL /
         // X-PUBLISHED-TTL, so changing it changes how often subscribed
         // Google/Apple/Outlook calendars poll. Keep the website's
         // EVENTS_POLL_INTERVAL_MS in sync (it is only a READ-side concern now).
-        "CACHE_TTL_SECONDS": "180",
+        "CACHE_TTL_SECONDS": "60",
 
         // OPTIONAL age-based pruning for the event store, in days. LEFT UNSET
         // ON PURPOSE: the team asked to keep EVERY event, so the default is
@@ -167,11 +167,15 @@
     "triggers": {
         "crons": [
             "*/5 * * * *",
-            // Event store reconcile, every 15 minutes.
+            // Event store reconcile, every 5 minutes, offset 2 minutes from the
+            // gallery tick. The stepped range `2-59/5` fires at minutes 2, 7,
+            // 12, ... 57, so the two jobs never share one invocation.
             //
             // WHY: without a cron the D1 event store would only be reconciled when
             // someone visited the calendar. A quiet week would leave the record
             // stale, which is the opposite of what a durable history is for.
+            // 5 minutes (was 15) keeps audit-log deletions and vanished-event
+            // confirmation closer to the 60s read freshness.
             //
             // WARNING: This runs the SAME `scheduled` handler as the gallery job. Both
             // jobs are guarded independently (see the handler), so a deployment
@@ -179,7 +183,7 @@
             //
             // This job no longer writes KV; it writes D1 store state and changed
             // event rows (see worker/src/eventStoreSync.ts).
-            "*/15 * * * *"
+            "2-59/5 * * * *"
         ]
     },
     // R2 bucket holding the mirrored gallery images.

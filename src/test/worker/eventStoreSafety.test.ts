@@ -27,7 +27,7 @@ import { runSeed, seedEventStore } from "../../../worker/src/eventSeed";
 import { eventToRow, getEventStoreStatus } from "../../../worker/src/eventStore";
 import { reconcileEventStore, refreshEventStore } from "../../../worker/src/eventStoreSync";
 import type { CalendarEvent, DiscordGuildScheduledEvent } from "../../../worker/src/events";
-import worker from "../../../worker/src/index";
+import worker, { GALLERY_CRON, RECONCILE_CRON } from "../../../worker/src/index";
 import { FakeD1 } from "./d1Fake";
 
 const GUILD = "1017960606403416085";
@@ -925,7 +925,7 @@ describe("removed archive routes", () => {
 });
 
 describe("cron logs neither event data nor secrets", () => {
-    it("the */15 cron logs counts only, never event data or secrets", async () => {
+    it("the reconcile cron logs counts only, never event data or secrets", async () => {
         const secretName = "SECRET EVENT NAME";
         const secretDescription = "SECRET EVENT DESCRIPTION 424242";
         const db = new FakeD1();
@@ -938,7 +938,7 @@ describe("cron logs neither event data nor secrets", () => {
         const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
         const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
 
-        await runScheduledCron("*/15 * * * *", db);
+        await runScheduledCron(RECONCILE_CRON, db);
 
         const logs = logSpy.mock.calls.map((args) => String(args[0]));
         const warnings = warnSpy.mock.calls.map((args) => String(args[0]));
@@ -957,14 +957,14 @@ describe("cron logs neither event data nor secrets", () => {
         expect(db.eventRows.get("evt-secret-1")?.name).toBe(secretName);
     });
 
-    it("the */15 cron logs a fixed skip reason for an unseeded store with no Discord calls", async () => {
+    it("the reconcile cron logs a fixed skip reason for an unseeded store with no Discord calls", async () => {
         const db = new FakeD1();
         const calls = stubDiscord();
         const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
         const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
         const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
 
-        await runScheduledCron("*/15 * * * *", db);
+        await runScheduledCron(RECONCILE_CRON, db);
 
         const logs = logSpy.mock.calls.map((args) => String(args[0]));
         expect(logs).toEqual([
@@ -976,7 +976,7 @@ describe("cron logs neither event data nor secrets", () => {
         expect(db.writeCount).toBe(0);
     });
 
-    it("the */15 cron logs only the failure message when reconcile throws, with no event data or secrets", async () => {
+    it("the reconcile cron logs only the failure message when reconcile throws, with no event data or secrets", async () => {
         const secretName = "SECRET EVENT NAME";
         const db = new FakeD1();
         seedSeeded(db, null);
@@ -986,7 +986,7 @@ describe("cron logs neither event data nor secrets", () => {
         const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
         const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
 
-        await runScheduledCron("*/15 * * * *", db);
+        await runScheduledCron(RECONCILE_CRON, db);
 
         const logs = logSpy.mock.calls.map((args) => String(args[0]));
         const warnings = warnSpy.mock.calls.map((args) => String(args[0]));
@@ -999,5 +999,79 @@ describe("cron logs neither event data nor secrets", () => {
         expect(all).not.toContain("evt-secret-1");
         expect(all).not.toContain("bot-token");
         expect(all).not.toContain("test-session-secret");
+    });
+});
+
+describe("cron dispatch guards", () => {
+    it("keeps the reconcile schedule offset from the gallery tick in wrangler.jsonc", async () => {
+        expect(RECONCILE_CRON).not.toBe(GALLERY_CRON);
+        const { readFileSync } = await import("node:fs");
+        const { resolve } = await import("node:path");
+        const wrangler = readFileSync(resolve(__dirname, "../../../worker/wrangler.jsonc"), "utf8");
+        const cronsBlock = wrangler.match(/"crons"\s*:\s*\[([\s\S]*?)\]/);
+        if (!cronsBlock) throw new Error("triggers.crons not found in worker/wrangler.jsonc");
+        expect(cronsBlock[1]).toContain(`"${GALLERY_CRON}"`);
+        expect(cronsBlock[1]).toContain(`"${RECONCILE_CRON}"`);
+    });
+
+    it("the gallery cron (*/5) runs the gallery job only, not the reconcile", async () => {
+        const db = new FakeD1();
+        seedSeeded(db, null);
+        const calls = stubDiscord();
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+        await runScheduledCron(GALLERY_CRON, db);
+
+        const logs = logSpy.mock.calls.map((args) => String(args[0]));
+        // Drive is unconfigured in this env, so the gallery job logs its skip
+        // warning; the reconcile job must not run at all.
+        expect(warnSpy).toHaveBeenCalledWith("gallery sync skipped: Drive is not configured");
+        expect(logs.some((line) => line.startsWith("event store:"))).toBe(false);
+        expect(calls).toEqual([]);
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(db.writeCount).toBe(0);
+    });
+
+    it("the reconcile cron runs the reconcile job only, not the gallery", async () => {
+        const db = new FakeD1();
+        seedSeeded(db, null);
+        const calls = stubDiscord({
+            events: [rawDiscordEvent("evt-reconcile-1")],
+            auditEntries: [],
+        });
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+        await runScheduledCron(RECONCILE_CRON, db);
+
+        const logs = logSpy.mock.calls.map((args) => String(args[0]));
+        expect(logs).toEqual(["event store: reconcile ok, 1 upserted, 0 deleted, 0 unchanged, 0 pending vanished"]);
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(calls.some((url) => url.includes("/scheduled-events"))).toBe(true);
+        expect(db.eventRows.has("evt-reconcile-1")).toBe(true);
+    });
+
+    it("an absent cron value runs both jobs (local dev / ad hoc trigger)", async () => {
+        const db = new FakeD1();
+        seedSeeded(db, null);
+        stubDiscord({ events: [], auditEntries: [] });
+        const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+        const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        const { ctx, promises } = makeCtx();
+
+        await worker.scheduled({} as never, makeEnv(db), ctx as never);
+        await Promise.all(promises);
+
+        const logs = logSpy.mock.calls.map((args) => String(args[0]));
+        // Both branches fire: gallery's Drive-unconfigured warning and the
+        // reconcile summary line.
+        expect(warnSpy).toHaveBeenCalledWith("gallery sync skipped: Drive is not configured");
+        expect(logs).toEqual(["event store: reconcile ok, 0 upserted, 0 deleted, 0 unchanged, 0 pending vanished"]);
+        expect(errorSpy).not.toHaveBeenCalled();
     });
 });

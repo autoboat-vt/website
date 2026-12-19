@@ -8,7 +8,7 @@
  * merges the result over the stored set, and schedules one persistence pass
  * through `ctx.waitUntil`.
  *
- * `reconcileEventStore` is the every-15-minutes cron job: it pages the audit log from
+ * `reconcileEventStore` is the every-5-minutes cron job (2-59/5 * * * *): it pages the audit log from
  * the persisted watermark, applies the two-read vanished rule to upcoming
  * events Discord stopped reporting, and writes the merged set plus state in
  * one commit sequence.
@@ -57,8 +57,10 @@ export class EventStoreUnavailableError extends Error {
  * How long an upcoming event must stay missing before the store drops it.
  *
  * Deliberately longer than one cron interval so two DIFFERENT runs must agree.
- * The value is a floor, not a delay: the drop happens on the second reconcile
- * that does not see the event, whenever that is.
+ * The value is a floor, not a delay: the drop happens on the first reconcile
+ * that does not see the event and is at least this far past the first missing
+ * observation (with the 5-minute cron that is the third read; with the old
+ * 15-minute cron it was the second).
  */
 export const VANISH_CONFIRM_MS = 10 * 60 * 1000;
 

@@ -22,7 +22,7 @@ Cloudflare Worker (this repo, `worker/`)
 Cloudflare D1 (EVENTS_DB, database "autoboat-events")
     tables: events, store_state, pending_vanished
 
-cron */15 -> reconcileEventStore(env): live + paged audit from persisted watermark,
+cron 2-59/5 -> reconcileEventStore(env): live + paged audit from persisted watermark,
              two-read vanished rule, diff write + state
 cron */5  -> gallery sync (Google Drive -> R2, KV manifest; GALLERY_KV is gallery-only)
 
@@ -41,7 +41,7 @@ into pruning.
 DELETION is the one exception. The list endpoint cannot tell a finished event
 from a deleted one, but the guild audit log can: an entry of action type 102
 (`GUILD_SCHEDULED_EVENT_DELETE`) names the deleted event's id. Each refresh and
-the 15-minute cron also read `GET .../audit-logs?action_type=102` and drop
+the 5-minute reconcile cron also reads `GET .../audit-logs?action_type=102` and drops
 those ids from the store, so deleting an event in Discord removes it from the
 calendar. The audit read is best-effort; if it fails the store keeps
 everything, exactly as before.
@@ -626,7 +626,7 @@ Verify it took effect:
 
 1. Note the id of an event you no longer need (`GET <worker-url>/events`).
 2. Delete that event in Discord.
-3. Within one cache TTL (<= 180 s) it must be gone from `GET <worker-url>/events`.
+3. Within one cache TTL + one cron tick (<= 60 s after the next reconcile) it must be gone from `GET <worker-url>/events`.
 
 WARNING: If it is still there, the audit read is being rejected and the failure is
 **silent** -- `fetchDeletedEventIds` swallows the error on purpose, because a
@@ -743,9 +743,9 @@ Set via `vars` in `wrangler.jsonc` (public, non-secret):
     blocked origin in the error message, which is the fastest way to see which
     entry is missing.
 - `CACHE_TTL_SECONDS` - how long the stored event set is considered fresh, in
-  seconds. **180** (3 minutes), and must stay at or above it: it governs the
-  Discord refetch cadence and D1 write frequency, and a too-short TTL turns
-  every read into a miss against Discord's rate-limited endpoint. Freshness
+  seconds. **60** (1 minute); do not lower it below 60: it governs the Discord
+  refetch cadence and D1 write frequency, and a too-short TTL turns every read
+  into a miss against Discord's rate-limited endpoint. Freshness
   lives in `store_state.fetched_at` (not a KV key expiry) -- a fresh read makes
   zero Discord calls and zero D1 writes. Also advertised to calendar clients as
   the `.ics` refresh interval.
@@ -1141,7 +1141,7 @@ event routes; `GALLERY_KV` is bound for gallery keys only.
 
 The event history used to live in a single KV value rewritten in full on every
 cache miss, then briefly in an officer-only Discord archive channel. D1 is the
-durable store now: the 15-minute cron reconciles it against Discord's live list
+durable store now: the 5-minute reconcile cron reconciles it against Discord's live list
 and the guild audit log, and the read routes serve from it with a fresh-hit
 short-circuit. D1 is a SQLite database with transactions, so a write batch
 either commits or it does not.
@@ -1301,12 +1301,13 @@ an already-invited bot" -- no channel message permissions are needed),
 
 ### Operations
 
-- The cron reconciles every 15 minutes (`*/15 * * * *`). `reconcileEventStore`
-  reads Discord's live list, pages the audit log from the persisted
-  `store_state.audit_watermark`, applies the two-read vanished rule, diffs the
-  merged set against D1, and writes changed events plus the state row. A no-op
-  reconcile still updates the single state row and writes no event rows. The
-  `*/5 * * * *` gallery job is unchanged and both jobs are guarded independently.
+- The cron reconciles every 5 minutes (`2-59/5 * * * *`, offset 2 minutes from
+  the `*/5 * * * *` gallery tick so the two never share an invocation).
+  `reconcileEventStore` reads Discord's live list, pages the audit log from the
+  persisted `store_state.audit_watermark`, applies the two-read vanished rule,
+  diffs the merged set against D1, and writes changed events plus the state row.
+  A no-op reconcile still updates the single state row and writes no event rows.
+  The `*/5 * * * *` gallery job is unchanged and both jobs are guarded independently.
 - The cron logs one concise line per run to the Worker logs (`wrangler tail` or
   the Cloudflare dashboard): `event store: reconcile ok, <N> upserted, <N>
   deleted, <N> unchanged, <N> pending vanished`, `event store: skipped
@@ -1355,7 +1356,7 @@ truncated Discord response, an edge-cache blip, or a guild hiccup looks exactly
 like a deletion, and acting on one observation would erase a real upcoming
 event. So an absence is recorded in `pending_vanished` (`event_id`,
 `missing_since`) the first time it is seen and only acts once it has held for
-`VANISH_CONFIRM_MS` (10 minutes, i.e. two cron runs). An event that reappears is
+`VANISH_CONFIRM_MS` (10 minutes; with the 5-minute cron that means two whole cron intervals, i.e. the third read after the absence is first seen). An event that reappears is
 immediately forgotten, so a transient blip never accumulates.
 
 WARNING: **The tracking runs in the CRON, and only the cron.** The page-path
@@ -1456,16 +1457,16 @@ gallery manifest writes/day = 86400 / 300 = 288
 ```
 
 That leaves 712 writes/day of headroom for officer actions. The old `events:v2`
-cache (at a 180 s TTL) cost ~480 writes/day on its own; D1 removed that
+cache (at the old 180 s TTL) cost ~480 writes/day on its own; D1 removed that
 entirely. Do not introduce a KV cache key on the event read path, and do not
 tighten the gallery cron without redoing this arithmetic -- and note that a KV
 write rejection is not graceful (a rejected manifest write leaves the gallery
 serving the previous manifest until the next successful sync).
 
-NOTE: `CACHE_TTL_SECONDS` no longer appears in any KV arithmetic. It is still a
-floor of 180 s for Discord's rate-limited scheduled-events endpoint and drives
-the `.ics` refresh interval; `routes.test.ts` reads it off `wrangler.jsonc` and
-asserts the floor.
+NOTE: `CACHE_TTL_SECONDS` no longer appears in any KV arithmetic. It is 60 s in
+production (the agreed floor for Discord's rate-limited scheduled-events
+endpoint) and drives the `.ics` refresh interval; `routes.test.ts` reads it off
+`wrangler.jsonc` and pins 60.
 
 ## Why not Discord webhooks?
 

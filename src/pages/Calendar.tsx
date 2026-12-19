@@ -190,7 +190,7 @@ function AgendaRow({
 /**
  * Events refresh cadence while the page is visible.
  *
- * Kept in sync with the Worker's `CACHE_TTL_SECONDS` (180s): polling faster
+ * Kept in sync with the Worker's `CACHE_TTL_SECONDS` (60s): polling faster
  * would only re-read the same cached payload, because the Worker cannot serve
  * anything fresher.
  *
@@ -199,7 +199,7 @@ function AgendaRow({
  * the TTL -- see the write budget note in `worker/src/index.ts`. Shortening
  * this interval does NOT reduce writes, since a warm cache is pure reads.
  */
-const EVENTS_POLL_INTERVAL_MS = 180_000;
+const EVENTS_POLL_INTERVAL_MS = 60_000;
 
 export interface CalendarProps {
     /**
