@@ -10,6 +10,8 @@
         "tail": "wrangler tail",
         "types": "wrangler types",
         "channels": "node scripts/channel-audit.mjs",
+        "events:seed": "node --import tsx scripts/event-store.mjs seed",
+        "events:status": "node --import tsx scripts/event-store.mjs status",
         "check": "biome check --config-path=../biome.json ."
     },
     "devDependencies": {
